@@ -89,7 +89,7 @@ func cmdDone(args []string) int {
 		fmt.Fprintf(os.Stderr, "warning: record auto_run completion: %v\n", err)
 	}
 
-	if task.SessionID.Valid && task.SessionID.String != "" {
+	if agentOf(task) == "claude" && task.SessionID.Valid && task.SessionID.String != "" {
 		fmt.Print("updating kbs...")
 		if err := claudeRunner(task.Slug, buildKBSweepPrompt(task.Slug)); err != nil {
 			fmt.Println()

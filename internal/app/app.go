@@ -116,7 +116,7 @@ func Run(args []string) int {
 }
 
 func printUsage() {
-	fmt.Println(`focusflow — personal task and Claude session manager
+	fmt.Println(`focusflow — personal task and Claude Code / Codex / Grok session manager
 
 Setup:
   focusflow init
@@ -131,9 +131,10 @@ Create:
   focusflow add playbook "<name>" --work-dir <path> [--slug <s>] [--project <slug>] [--mkdir]
 
 Sessions:
-  focusflow do    <ref> [--fresh] [--dangerously-skip-permissions] [--harness claude|codex]
+  focusflow do    <ref> [--fresh] [--dangerously-skip-permissions] [--harness claude|codex|grok]
                         [--with "<instruction>" | --with-file <path>]
   focusflow do    <ref> --here [--force]     (bind THIS harness session — no new tab)
+  focusflow do    <ref> --queue --with "<message>"  (Codex)
   focusflow do    <ref> --auto               (run headlessly in the background)
   focusflow dashboard [open|start|status|url]   (the dashboard: board, projects, archive, inbox)
   focusflow project agent|pause|unschedule <slug>  |  project message <slug> "<text>" [--fanout] [--urgent]  |  project schedule <slug> --every <dur>
@@ -150,7 +151,7 @@ Read:
   focusflow show task       [<ref>]
   focusflow show project    [<ref>]
   focusflow show playbook   <ref>
-  focusflow transcript      [<ref>] [--compact]
+  focusflow transcript      [<ref>] [--compact | --history | --json]
   focusflow list tasks     [--status ...] [--project ...] [--priority ...] [--since ...] [--kind ...]
                             [--tag <t> ...] [--include-archived] [--include-done]
                             [--format table|json|tsv] [--no-color] [--no-truncate]

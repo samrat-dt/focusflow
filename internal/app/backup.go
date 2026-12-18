@@ -46,6 +46,17 @@ func createBackup(root, outDir string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("open db: %w", err)
 	}
+	if tasks, e := store.ListTasks(db, store.TaskFilter{IncludeArchived: true}); e == nil {
+		for _, t := range tasks {
+			if t.SessionID.Valid {
+				if _, e := historyFor(db, t); e != nil {
+					fmt.Fprintln(os.Stderr, "chat backup:", e)
+				}
+			}
+		}
+	} else {
+		fmt.Fprintln(os.Stderr, "chat backup:", e)
+	}
 	_, err = db.Exec("VACUUM INTO ?", snap)
 	db.Close()
 	if err != nil {

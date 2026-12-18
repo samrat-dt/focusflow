@@ -113,9 +113,9 @@ export async function projectAct(slug, action, extra = {}) {
 }
 export const projectHidden = slug => pending.has(`project:${slug}:archive`);
 
-export async function openTerminal(slug) {
+export async function openTerminal(slug, harness) {
   try {
-    const r = await api('/api/open', 'POST', { slug });
+    const r = await api('/api/open', 'POST', { slug, harness });
     toast(r.output ? 'Opened in your terminal.' : 'Opened.');
   } catch (err) { oops(err, 'Could not open the session'); }
   await load();
@@ -126,7 +126,7 @@ export async function openTerminal(slug) {
 export async function send(slug, text) {
   const thread = await api(`/api/tasks/${encodeURIComponent(slug)}/thread`);
   const background = !thread.live && (!thread.has_session || thread.harness === 'claude');
-  const r = await api(`/api/tasks/${encodeURIComponent(slug)}/message`, 'POST', background ? { text, mode: 'headless', confirm: true } : { text, mode: 'queue' });
+  const r = await api(`/api/tasks/${encodeURIComponent(slug)}/message`, 'POST', background ? { text, mode: 'headless', confirm: true } : { text, mode: thread.harness === 'codex' ? 'codex' : 'queue' });
   await load();
   return { ...r, background };
 }

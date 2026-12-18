@@ -52,7 +52,7 @@ func isSessionLiveIn(lines []string, sessionID string) bool {
 	needleSessionID := "--session-id " + sessionID
 	needleResume := "--resume " + sessionID
 	for _, line := range lines {
-		if strings.Contains(line, needleSessionID) || strings.Contains(line, needleResume) {
+		if strings.Contains(line, "codex resume "+sessionID) || strings.Contains(line, needleSessionID) || strings.Contains(line, needleResume) {
 			return true
 		}
 	}

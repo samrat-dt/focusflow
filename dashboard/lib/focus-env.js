@@ -5,7 +5,7 @@ import path from 'node:path';
 // Harness session identity: if present, focusflow treats the caller as that session
 // ("Already open: ... this is the current session"), so a server started from
 // inside a session would behave differently from one started by launchd.
-const SESSION_VARS = ['CLAUDE_CODE_SESSION_ID', 'CODEX_THREAD_ID'];
+const SESSION_VARS = ['CLAUDE_CODE_SESSION_ID', 'CODEX_THREAD_ID', 'GROK_SESSION_ID'];
 
 // Environment for every focusflow call. launchd provides almost no PATH and no
 // TERM_PROGRAM, so PATH gets the usual install dirs and FOCUSFLOW_TERM is explicit.

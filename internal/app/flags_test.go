@@ -134,7 +134,7 @@ func TestFlagSets_Pinned(t *testing.T) {
 			name: "do",
 			args: []string{"do", "flagtest-dummy-ref", "--help"},
 			flags: []string{
-				"fresh", "dangerously-skip-permissions", "here", "force", "harness", "with", "with-file", "auto",
+				"fresh", "dangerously-skip-permissions", "here", "force", "harness", "with", "with-file", "auto", "queue",
 			},
 		},
 		{
