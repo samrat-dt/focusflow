@@ -27,6 +27,8 @@ func cmdTranscript(args []string) int {
 	}
 
 	fs := flagSet("transcript")
+	history := fs.Bool("history", false, "all visible messages across agents")
+	asJSON := fs.Bool("json", false, "structured task chat history")
 	compact := fs.Bool("compact", false, "omit tool results and thinking blocks")
 	if err := fs.Parse(flagArgs); err != nil {
 		return 2
@@ -58,14 +60,34 @@ func cmdTranscript(args []string) int {
 		return 1
 	}
 
+	if *history || *asJSON || agentOf(task) != "claude" {
+		h, err := historyFor(db, task)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		if *asJSON {
+			if err := json.NewEncoder(os.Stdout).Encode(h); err != nil {
+				return 1
+			}
+			return 0
+		}
+		for _, w := range h.Warnings {
+			fmt.Fprintln(os.Stderr, w)
+		}
+		for _, m := range h.Turns {
+			fmt.Printf("[%s · %s · %s]\n%s\n\n", m.At, m.Agent, m.Role, m.Text)
+		}
+		return 0
+	}
 	if !task.SessionID.Valid || task.SessionID.String == "" {
 		fmt.Fprintf(os.Stderr, "error: task %q has no session — run `focusflow do %s` first\n", task.Slug, task.Slug)
 		return 1
 	}
 
-	jsonlPath, err := sessionJSONLPath(task)
+	jsonlPath, err := chatFile("claude", task.SessionID.String, task.WorkDir)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "error: %v\n", err)
+		fmt.Fprintf(os.Stderr, "error: session file not found: %v (use --history for saved messages)\n", err)
 		return 1
 	}
 

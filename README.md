@@ -1,17 +1,34 @@
 # focusflow
 
-You don't hire a new engineer every day. You hire one, and you work together.
+FocusFlow tracks tasks across Claude Code, Codex and Grok. Open a task’s
+Conversation tab to see saved chat from all three agents and dashboard messages.
+Choose Claude Code, Codex or Grok to start or resume its own thread in the terminal.
 
-Claude is the most capable coding partner you've ever had — but every
-session starts from zero. It doesn't know what you're building, what you
-tried yesterday, or why you care. You re-explain yourself constantly.
-The more sessions you run, the worse it gets.
+## Continuing a task
 
-focusflow is the working relationship between you and Claude.
+```sh
+focusflow do my-task --harness claude
+focusflow do my-task --harness codex
+focusflow do my-task --harness grok
+focusflow do my-task
+focusflow transcript my-task --history
+```
 
-It's not a task tracker. It's not a session manager. It's the layer that
-turns isolated Claude conversations into continuous collaboration — where
-context compounds instead of evaporating.
+The fourth command uses the last agent. When switching, FocusFlow asks
+the selected agent to read the shared conversation. Each terminal shows
+its own native history. Avoid editing the same files in two active sessions.
+
+FocusFlow saves visible text in the local SQLite database on history reads,
+agent changes and backups. Backups now contain chat and may include sensitive
+text. Native log files are still needed for native resume. Missing logs
+can leave gaps. For Claude, matched input history can recover some prompts.
+Tool output, hidden reasoning and attachment files are outside the shared chat.
+Codex allocates its own thread ID on first use. Wait for its first turn
+to be saved before switching. Dashboard messages to Codex use codex queue.
+Grok opens interactively with a task-specific UUID. Its dashboard messages
+go to the FocusFlow inbox. Shared history reads visible text from Grok's
+chat_history.jsonl. When exact timestamps are missing, messages use the last
+matched timestamp or session start. Claude background automation continues to use Claude Code.
 
 ## The problem
 

@@ -52,5 +52,21 @@ func currentHarnessSessionID() string {
 	if id := os.Getenv("CLAUDE_CODE_SESSION_ID"); id != "" {
 		return id
 	}
-	return os.Getenv("CODEX_THREAD_ID")
+	if id := os.Getenv("CODEX_THREAD_ID"); id != "" {
+		return id
+	}
+	return os.Getenv("GROK_SESSION_ID")
+}
+
+func currentAgent() string {
+	if os.Getenv("CLAUDE_CODE_SESSION_ID") != "" {
+		return "claude"
+	}
+	if os.Getenv("CODEX_THREAD_ID") != "" {
+		return "codex"
+	}
+	if os.Getenv("GROK_SESSION_ID") != "" {
+		return "grok"
+	}
+	return "claude"
 }

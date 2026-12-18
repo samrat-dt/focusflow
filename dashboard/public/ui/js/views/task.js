@@ -14,11 +14,12 @@ let mounted = null;
 const readThrough = new Map();
 onRoute(r => { if (r.name !== 'task' || r.id !== mounted) mounted = null; });
 
-async function fetchAll(slug, parts = ['detail', 'thread', 'run', 'memories']) {
+async function fetchAll(slug, parts = ['detail', 'thread', 'run', 'memories', 'history']) {
   const c = cache.get(slug) ?? {};
   const enc = encodeURIComponent(slug);
   const get = {
     detail: () => api(`/api/tasks/${enc}`),
+    history: () => api(`/api/history?slug=${enc}`).catch(err => ({ ...c.history, warnings: [err.status === 404 ? 'Restart the FocusFlow dashboard to enable shared chat and agent selection.' : err.message] })),
     thread: () => api(`/api/tasks/${enc}/thread`),
     run: () => api(`/api/tasks/${enc}/run`),
     memories: () => api(`/api/memories?task=${enc}`).then(r => r.memories),
@@ -115,12 +116,21 @@ function runPanel(t, c) {
 }
 
 // ---------- tabs ----------
+const agentName = id => id === 'grok' ? 'Grok' : id === 'codex' ? 'Codex' : 'Claude Code';
+
 function conversation(t, c) {
   const th = c.thread;
-  const msgs = th?.messages ?? [];
+  const agent = agentName(th?.harness);
+  const msgs = [
+    ...(th?.messages ?? []).map(m => ({ ...m, source: 'Dashboard' })),
+    ...(c.history?.turns ?? []).map(m => ({
+      body: m.text, at: m.at, direction: m.role === 'user' ? 'out' : 'in',
+      source: agentName(m.agent),
+    })),
+  ].sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
   const closed = t.archived || t.status === 'done';
   const background = th && !th.live && (!th.has_session || th.harness === 'claude');
-  const ta = h('textarea', { rows: '3', maxlength: '380', placeholder: closed ? '' : `Message ${t.kind === 'project_agent' ? 'the assistant' : `Claude about “${t.name}”`}…`, 'aria-label': 'Message', value: drafts.get(t.slug) ?? '', dataset: { key: 'composer' } });
+  const ta = h('textarea', { rows: '3', maxlength: '380', placeholder: closed ? '' : `Message ${t.kind === 'project_agent' ? 'the assistant' : `${agent} about “${t.name}”`}…`, 'aria-label': 'Message', value: drafts.get(t.slug) ?? '', dataset: { key: 'composer' } });
   const count = h('span', `${(drafts.get(t.slug) ?? '').length}/380`);
   const sendBtn = h('button.btn.primary.sm', { type: 'button' }, icon('send'), 'Send');
   const doSend = async () => {
@@ -131,7 +141,7 @@ function conversation(t, c) {
     try {
       const r = await send(t.slug, text);
       drafts.delete(t.slug); ta.value = '';
-      toast(r.background ? 'Sent. Claude is working on it in the background.' : 'Sent to the open session.');
+      toast(r.mode === 'codex' ? 'Queued in Codex. Resume the thread if it is offline.' : r.background ? 'Sent. Claude is working on it in the background.' : 'Queued in the task inbox.');
       await fetchAll(t.slug, ['thread', 'run', 'memories']);
     } catch (err) { oops(err, 'Could not send'); }
     sendBtn.disabled = false;
@@ -142,13 +152,14 @@ function conversation(t, c) {
   if (routeOpts.focus === 'composer') setTimeout(() => ta.focus(), 50);
   const receipt = th?.awaiting_reply ? (th.delivery === 'delivered' ? 'Delivered · waiting for a reply' : 'Sent · waiting for the session to pick it up') : null;
   return h('div',
+    (c.history?.warnings ?? []).map(w => h('div.callout', w)),
     msgs.length ? h('div.chat', msgs.map(m => [
-      h('div.msg', { class: `${m.direction}${m.urgent ? ' urgent' : ''}` }, m.body.replace(/\s*\(via focusflow:[\s\S]*\)\s*$/, '')),
-      h('div.msg-meta', { class: m.direction }, `${m.direction === 'out' ? 'You' : 'Claude'} · ${humanTime(m.at)}${m.urgent ? ' · urgent' : ''}`),
-    ])) : h('div', { style: 'color:var(--muted);padding:8px 0' }, closed ? 'No messages.' : 'No messages yet. Tell Claude what you want done. Everything you say here is remembered for this task.'),
+      h('div.msg', { class: `${m.direction}${m.urgent ? ' urgent' : ''}` }, m.source !== 'Dashboard' ? m.body : m.body.replace(/\s*\(via focusflow:[\s\S]*\)\s*$/, '')),
+      h('div.msg-meta', { class: m.direction }, `${m.direction === 'out' ? 'You · ' + m.source : m.source} · ${humanTime(m.at)}${m.urgent ? ' · urgent' : ''}`),
+    ])) : h('div', { style: 'color:var(--muted);padding:8px 0' }, closed ? 'No messages.' : 'No messages yet. Choose Claude Code, Codex or Grok to start. Everything you say here is remembered for this task.'),
     receipt && h('div.msg-meta', { style: 'text-align:right;margin-top:6px' }, receipt),
     !closed && h('div.composer', ta, h('div.composer-foot',
-      h('span.hint', background && S.overview.projects.find(p => p.slug === t.project)?.runs?.on === false ? 'Background runs are off for this project: this waits until you open the task in a terminal.' : background ? 'Claude will work on this in the background. No terminal opens.' : th?.live ? 'Goes to the session that is open in your terminal.' : 'Delivered the next time this task runs.'),
+      h('span.hint', agent === 'Grok' ? 'Sent to the task inbox. Ask Grok to check it or resume Grok after closing the terminal.' : agent === 'Codex' ? 'Queued directly in Codex. Resume the thread if it is offline.' : background && S.overview.projects.find(p => p.slug === t.project)?.runs?.on === false ? 'Background runs are off for this project: this waits until you open the task in a terminal.' : background ? 'Claude will work on this in the background. No terminal opens.' : th?.live ? 'Goes to the session that is open in your terminal.' : 'Delivered the next time this task runs.'),
       count, sendBtn)),
     closed && h('div.callout', { style: 'margin-top:16px' }, icon('info'), h('span', t.archived ? 'This task is archived. Restore it to continue.' : 'This task is done. Reopen it to continue the conversation.')));
 }
@@ -227,7 +238,7 @@ export const task = {
     const slug = r.id;
     const c = cache.get(slug);
     if (mounted !== slug) { mounted = slug; if (!c) cache.set(slug, {}); fetchAll(slug); }
-    const poll = setInterval(() => { if (document.visibilityState === 'visible') fetchAll(slug, ['thread', 'run']); }, 5000);
+    const poll = setInterval(() => { if (document.visibilityState === 'visible') fetchAll(slug, ['thread', 'run', 'history']); }, 5000);
     ctx.onCleanup(() => clearInterval(poll));
     const t = taskBy(slug) ?? c?.detail?.task;
     if (!t) return h('div.page', c?.error ? empty({ art: 'alert', title: 'This task doesn’t exist', body: 'It may have been renamed or removed.', actions: [h('a.btn', { href: '#/tasks' }, 'Back to tasks')] }) : h('div.empty', 'Loading…'));
@@ -250,7 +261,12 @@ export const task = {
         h('div.grow', title),
         h('div.actions',
           primary,
-          !t.archived && h('button.btn', { type: 'button', title: 'Opens this task’s Claude session in your terminal app, so you can watch or type directly.', on: { click: () => openTerminal(slug) } }, icon('terminal'), t.terminal_open ? 'Show terminal' : 'Open in terminal'),
+          !t.archived && t.status !== 'done' && ['claude', 'codex', 'grok'].map(id => {
+            const label = agentName(id);
+            const current = cc.thread?.has_session && (cc.thread.harness || 'claude') === id;
+            return h('button.btn', { type: 'button', disabled: !Object.hasOwn(cc.history ?? {}, 'turns'), title: 'Open in terminal with ' + label, on: { click: () => openTerminal(slug, id) } },
+              icon('terminal'), current ? (t.terminal_open ? 'Show ' : 'Resume ') + label : 'Open ' + label);
+          }),
           h('button.btn.icon', { type: 'button', 'aria-label': 'More actions', on: { click: e => taskMenu(e.currentTarget, t) } }, icon('more')))),
       runPanel(t, cc),
       reviewPanel(t, cc),

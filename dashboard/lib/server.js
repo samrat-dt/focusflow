@@ -339,6 +339,7 @@ export function createApp({
     const dates = store.snapshotDates(config.device);
     return {
       device: config.device,
+      interactive_agents: ['claude', 'codex', 'grok'],
       last_snapshot_date: dates.at(-1) ?? null,
       gap_count: store.gapCount(config.device),
       task_count: store.tasks().length,
@@ -398,7 +399,8 @@ export function createApp({
   // output or error is relayed as is. Reopen only moves the task back to in-progress (its session
   // id is kept) and NEVER opens a terminal: messages are answered headlessly, and a terminal is
   // only opened when the user asks for one (Resume).
-  async function openTask(slug) {
+  async function openTask(slug, harness) {
+    if (harness !== undefined && !['claude', 'codex', 'grok'].includes(harness)) throw new HttpError(400, 'unknown agent');
     if (typeof slug !== 'string' || !SLUG.test(slug)) throw new HttpError(400, 'bad slug');
     refresh();
     const t = store.getTask(slug);
@@ -412,7 +414,7 @@ export function createApp({
         await runFocusCmd(['update', 'task', slug, '--status', 'in-progress'], FOCUSFLOW_DO_TIMEOUT_MS);
         result = { ok: true, action, output: 'Reopened. No terminal was opened: send a message to continue it headlessly, or use Resume to open a terminal.' };
       } else {
-        const r = await runFocusCmd(['do', slug], FOCUSFLOW_DO_TIMEOUT_MS);
+        const r = await runFocusCmd(['do', slug, ...(harness ? ['--harness', harness] : [])], FOCUSFLOW_DO_TIMEOUT_MS);
         result = { ok: true, action, output: r.stdout.trim() };
       }
     } catch (err) {
@@ -440,12 +442,20 @@ export function createApp({
   async function sendMessageCore(slug, body) {
     const c = checkText(body.text);
     if (!c.ok) throw new HttpError(400, c.error);
-    if (body.mode !== 'queue' && body.mode !== 'headless') throw new HttpError(400, 'mode must be queue or headless');
+    if (body.mode !== 'codex' && body.mode !== 'queue' && body.mode !== 'headless') throw new HttpError(400, 'mode must be queue or headless');
     refresh();
     const t = store.getTask(slug);
     if (!t) throw new HttpError(404, 'no such task');
     if (t.archived) throw new HttpError(409, 'archived tasks cannot receive messages');
     if (t.status === 'done') throw new HttpError(409, 'done tasks cannot receive messages');
+    if (body.mode === 'codex') {
+      if (t.harness !== 'codex') throw new HttpError(409, 'This task has changed agents. Reload before sending.');
+      let r;
+      try { r = await runFocusCmd(['do', slug, '--queue', '--with', c.text], 30000); }
+      catch (err) { throw new HttpError(502, err.message); }
+      record('message.sent', `task:${slug}`, { slug, text: c.text, mode: 'queue', ok: true });
+      return { ok: true, mode: 'codex', output: r.stdout.trim() };
+    }
     if (body.mode === 'queue') return sendQueue(slug, c.text);
 
     if (body.confirm !== true) throw new HttpError(400, 'headless runs need confirm: true');
@@ -1113,10 +1123,20 @@ export function createApp({
       if (!need('GET')) return;
       try { return json(res, 200, { projects: readProjects(), default_work_dir: DEFAULT_PROJECT_DIR }); } catch (err) { return fail(res, 502, `cannot read focusflow projects: ${err.message}`); }
     }
+    if (pathname === '/api/history') {
+      if (!need('GET')) return;
+      const slug = new URL(req.url, 'http://localhost').searchParams.get('slug');
+      if (!slug || !SLUG.test(slug)) return fail(res, 400, 'bad slug');
+      if (!store.getTask(slug)) return fail(res, 404, 'no such task');
+      try {
+        const r = await runFocusCmd(['transcript', slug, '--json'], 30000);
+        return json(res, 200, JSON.parse(r.stdout));
+      } catch (err) { return fail(res, 502, err.message); }
+    }
     if (pathname === '/api/open') {
       if (!need('POST')) return;
       const body = await readJson(req);
-      const r = await serial(() => openTask(body.slug));
+      const r = await serial(() => openTask(body.slug, body.harness));
       return r.ok ? json(res, 200, { ok: true, action: r.action, output: r.output }) : fail(res, 502, r.error);
     }
 

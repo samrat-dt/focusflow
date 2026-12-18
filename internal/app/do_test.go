@@ -650,34 +650,22 @@ func TestDoRefusesLiveSessionWithoutForce(t *testing.T) {
 	}
 }
 
-func TestDoCodexHarnessOnlyWithHere(t *testing.T) {
+func TestCodexBindResumeAndSwitch(t *testing.T) {
 	setupRoot(t)
 	seedTask(t, "cx")
-	spawns, _ := stubITerm(t)
-
-	if rc := cmdDo([]string{"cx", "--harness", "codex"}); rc != 2 {
-		t.Errorf("--harness codex without --here rc=%d, want 2", rc)
-	}
-	if *spawns != 0 {
-		t.Error("nothing may be spawned for an unsupported harness")
-	}
-
-	t.Setenv("CODEX_THREAD_ID", "cccccccc-cccc-4ccc-8ccc-cccccccccccc")
+	_, script := stubITerm(t)
+	t.Setenv("CODEX_THREAD_ID", "test-cx-id")
 	t.Setenv("CLAUDE_CODE_SESSION_ID", "")
-	if rc := cmdDo([]string{"cx", "--here"}); rc != 0 {
-		t.Fatalf("bind codex session rc=%d", rc)
+	for _, args := range [][]string{{"cx", "--here"}, {"cx"}, {"cx", "--harness", "claude"}, {"cx", "--harness", "codex"}} {
+		if rc := cmdDo(args); rc != 0 {
+			t.Fatalf("%v: %d", args, rc)
+		}
+		if len(args) == 3 && args[2] == "claude" && !strings.Contains(script(), "claude --session-id") {
+			t.Fatal(script())
+		}
 	}
-	task, _ := store.GetTask(openTestDB(t), "cx")
-	if task.Harness.String != "codex" {
-		t.Fatalf("harness = %q", task.Harness.String)
-	}
-	// Resuming a codex-bound task from focusflow would run claude on a
-	// codex session id — refuse.
-	if rc := cmdDo([]string{"cx"}); rc == 0 {
-		t.Error("spawning a codex-bound task must fail")
-	}
-	if *spawns != 0 {
-		t.Error("no spawn for a codex-bound task")
+	if !strings.Contains(script(), "codex resume") || !strings.Contains(script(), "test-cx-id") || !strings.Contains(script(), "--history") {
+		t.Fatal(script())
 	}
 }
 

@@ -1,7 +1,7 @@
 ---
 name: focusflow
 description: |
-  Personal task and Claude session manager. CLI binary is `focusflow` (assumed
+  Personal task and Claude Code / Codex / Grok session manager. CLI binary is `focusflow` (assumed
   on PATH) and stores metadata in ~/.focusflow/focusflow.db (SQLite). Use this skill when the
   user asks about their work, tasks, or projects in any natural phrasing —
   including but not limited to: "what's left", "what's remaining",
@@ -32,8 +32,10 @@ tasks, workdirs, session IDs) lives in a single SQLite database at
 "briefs" at `~/.focusflow/projects/<slug>/brief.md` and
 `~/.focusflow/tasks/<slug>/brief.md`. Progress notes accumulate as dated
 markdown files under each entity's `updates/` subdirectory. The user runs
-one long-lived Claude session per task in its own iTerm tab, resumed via
-`focusflow do <task>`.
+a separate native session for each agent on a task. Resume the last agent with
+`focusflow do <task>` or select `--harness claude`, `--harness codex` or `--harness grok`.
+When switching, use `focusflow transcript <task> --history` to read prior
+conversation as historical context. A missing log can leave gaps.
 
 You are speaking inside one of those Claude sessions (or the user's
 ambient "dispatch" session). Your job is to interpret the user's natural
@@ -160,8 +162,8 @@ Create
 
 Sessions
   focusflow do               <ref> [--fresh] [--dangerously-skip-permissions]
-                             [--harness claude] [--with "<instruction>" | --with-file <path>]
-                             (codex sessions can only be bound with `do <ref> --here --harness codex`, never spawned)
+                             [--harness claude|codex|grok] [--with "<instruction>" | --with-file <path>]
+                             (resume the selected agent; switching preserves both threads)
   focusflow do <ref> --here  [--force]         (bind THIS harness session to the task — no new tab)
   focusflow done             <ref>
   focusflow next|review      <ref>            (stage moves; `review` = ready for approval)
@@ -181,7 +183,7 @@ Read
   focusflow show task    [<ref>]     (defaults to $FOCUSFLOW_TASK)
   focusflow show project [<ref>]     (defaults to $FOCUSFLOW_PROJECT)
   focusflow show playbook    [<ref>]
-  focusflow transcript   [<ref>] [--compact]    (readable transcript from session jsonl)
+  focusflow transcript   [<ref>] [--compact | --history | --json]    (readable transcript from session jsonl)
   focusflow list tasks    [--status backlog|next|in-progress|paused|review|done] [--project <slug>]
                      [--priority high|medium|low] [--since today|monday|7d|YYYY-MM-DD]
                      [--include-archived] [--include-done] [--kind regular|playbook_run|all]
