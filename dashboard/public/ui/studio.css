@@ -1373,7 +1373,16 @@ nav .eyebrow {
   letter-spacing: 0;
   text-transform: none;
   font-weight: 500;
-  margin: 34px 10px 9px;
+  margin: 16px 0 2px;
+  padding: 0 10px;
+  gap: 8px;
+}
+#quick-projects {
+  overflow-y: auto;
+  min-height: 0;
+}
+#quick-projects[hidden] {
+  display: none;
 }
 nav .project {
   color: #bdbdc2;
@@ -1915,10 +1924,12 @@ nav .brand:hover {
   background: none;
   color: var(--ink);
 }
+#quick-toggle svg,
 #recent-toggle svg {
   width: 15px;
   transition: transform var(--ease);
 }
+#quick-toggle[aria-expanded='true'] svg,
 #recent-toggle[aria-expanded='true'] svg {
   transform: rotate(90deg);
 }

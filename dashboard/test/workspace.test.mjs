@@ -13,6 +13,7 @@ function preview(bundle, additions = {}) {
       scrollTop: 0,
       classList: { add() {}, toggle() {} },
       focus() {},
+      setAttribute(k, v) { this[k] = v; },
       querySelector() {
         return null;
       },
@@ -101,6 +102,14 @@ test('connected workspace renders real tasks, merges history and dispatches one 
     read('studio.js');
   const { run, visit, nodes } = preview(bundle, { pending, responses });
   await new Promise((resolve) => setImmediate(resolve));
+  assert.match(nodes['#shell'].innerHTML, /id="quick-projects" hidden/);
+  run("action('toggleQuickAccess')");
+  assert.equal(nodes['#quick-projects'].hidden, false);
+  assert.equal(run("localStorage.getItem('focusflow.quickAccessOpen')"), 'true');
+  assert.match(run('nav()'), /aria-expanded="true" aria-controls="quick-projects"/);
+  run("action('toggleQuickAccess')");
+  assert.equal(nodes['#quick-projects'].hidden, true);
+  assert.equal(nodes['#quick-toggle']['aria-expanded'], 'false');
   assert.match(nodes['#shell'].innerHTML, /New task/);
   assert.doesNotMatch(nodes['#shell'].innerHTML, /Real task|Simulated/);
   assert.match(visit('tasks'), /Real task/);

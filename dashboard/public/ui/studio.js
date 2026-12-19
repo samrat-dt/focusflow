@@ -73,6 +73,10 @@ function note(text, revert) {
   $('#toast').hidden = false;
   timer = setTimeout(() => ($('#toast').hidden = true), 5000);
 }
+let quickAccessOpen = false;
+try {
+  quickAccessOpen = localStorage.getItem('focusflow.quickAccessOpen') === 'true';
+} catch {}
 function nav() {
   const r = route(),
     n = data.tasks.filter((t) => t.unread).length;
@@ -102,9 +106,9 @@ function nav() {
         ),
       )
       .join('') +
-    '<div class="eyebrow">Quick access</div>' +
+    `<button type="button" id="quick-toggle" class="eyebrow" data-act="toggleQuickAccess" aria-expanded="${quickAccessOpen}" aria-controls="quick-projects">${glyph('chevronRight')}Quick access</button><div id="quick-projects" ${quickAccessOpen ? '' : 'hidden'}>` +
     data.projects.map((p, i) => item('project/' + i, p, 'project')).join('') +
-    '<div class="footer">' +
+    '</div><div class="footer">' +
     button('settings', glyph('settings') + 'Settings') +
     '</div></nav>'
   );
@@ -610,6 +614,14 @@ function action(spec) {
     return note('Archived task · Read only');
   if (studioApi.action(a, id, t, spec)) return;
   switch (a) {
+    case 'toggleQuickAccess':
+      quickAccessOpen = !quickAccessOpen;
+      $('#quick-toggle').setAttribute('aria-expanded', String(quickAccessOpen));
+      $('#quick-projects').hidden = !quickAccessOpen;
+      try {
+        localStorage.setItem('focusflow.quickAccessOpen', String(quickAccessOpen));
+      } catch {}
+      return;
     case 'toggleRecent':
       recentOpen = !recentOpen;
       $('#recent').innerHTML = recent();
