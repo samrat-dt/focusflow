@@ -194,6 +194,17 @@ function renderTopBar(t) {
     '</span></div><div class="grow"></div>' +
     (t
       ? '<div class="controls">' +
+        (connected && (t.job || t.live || t.hasSession)
+          ? icon(
+              (streams.has(t.id) ? 'handoff:' : 'terminal:') + t.id,
+              'terminal',
+              streams.has(t.id)
+                ? 'Take over in terminal'
+                : t.live
+                  ? 'Focus terminal'
+                  : 'Resume in terminal',
+            )
+          : '') +
         button('agent', esc(agents[t.agent]) + glyph('chevronDown'), 'quiet', 'Switch agent') +
         (!focus
           ? button('done:' + t.id, t.status === 'done' ? 'Reopen' : 'Mark done', 'small hide-focus') +

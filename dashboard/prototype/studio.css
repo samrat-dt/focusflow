@@ -2099,3 +2099,17 @@ html.quick,
   max-width: 90%;
   font-size: 13px;
 }
+dialog:has(iframe) {
+  width: min(1200px, 95vw);
+  max-width: 95vw;
+  padding: 16px;
+}
+dialog iframe {
+  display: block;
+  width: 100%;
+  height: 76vh;
+  margin-top: 12px;
+  border: none;
+  border-radius: 12px;
+  background: white;
+}

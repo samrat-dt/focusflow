@@ -2,6 +2,7 @@
 const studioApi = (() => {
   const codes = ['claude', 'codex', 'grok'];
   const quick = location.search.includes('quick');
+  let pool = [];
   let projects = [],
     busy = false,
     stamp = '',
@@ -74,6 +75,8 @@ const studioApi = (() => {
         const t = Object.assign(old || { id: next++ }, {
           slug: x.slug,
           title: x.name,
+          live: x.live,
+          hasSession: x.has_session,
           job,
           agent,
           at: Math.max(job?.at || 0, Date.parse(x.updated_at || x.created_at) || 0),
@@ -88,6 +91,7 @@ const studioApi = (() => {
         if (job?.state === 'running') streams.set(t.id, { agent, body: job.info });
         return t;
       });
+    pool = j.available || [];
     stamp = JSON.stringify(j.jobs);
     save();
   }
@@ -98,6 +102,8 @@ const studioApi = (() => {
         api('history?slug=' + t.slug).catch((e) => ({ warnings: [e.message] })),
         api('studio?slug=' + t.slug),
       ]);
+      t.files = local.files || [];
+      t.assignments = local.assignments || [];
       t.brief = detail.brief || t.request || '';
       t.chat = [
         ...(past.turns || []).map((x) => ({ ...x, at: Date.parse(x.at) })),
@@ -107,13 +113,16 @@ const studioApi = (() => {
         .map((x) => {
           const i = Math.max(0, codes.indexOf(x.agent));
           return [
-            x.role === 'user' ? 'You' : x.role === 'check' ? 'Verification' : agents[i],
+            x.role === 'user' ? 'You' : x.role === 'check' ? 'Verification · ' + agents[i] : agents[i],
             x.text,
             i,
           ];
         });
       t.warning = (past.warnings || []).join(' ');
-      if (active() === t) paint(true);
+      if (active() === t) {
+        paint(true);
+        if (t.files.length && t.job?.state === 'blocked') $('.scroll').scrollTop = 0;
+      }
     } catch (e) {
       report(e);
     }
@@ -138,6 +147,7 @@ const studioApi = (() => {
       background,
       model: data.modelAgent === t.agent ? data.model || undefined : undefined,
       budget: data.budget,
+      team: !!data.team && background,
       memory: t.notes,
     });
     t.draft = '';
@@ -246,8 +256,45 @@ const studioApi = (() => {
         else note('Enter the request to try again');
         break;
       }
+      case 'preview':
+        api('studio', { op: 'preview', slug: t.slug, file: t.files[Number(spec.split(':')[2])] })
+          .then(({ url }) => {
+            popup(
+              'Preview',
+              '<iframe title="Task preview" sandbox="allow-scripts" referrerpolicy="no-referrer" src="' +
+                esc(url) +
+                '"></iframe>',
+            );
+            dialog.querySelector('iframe').focus();
+            dialog.addEventListener('close', () => dialog.querySelector('iframe')?.remove(), {
+              once: true,
+            });
+          })
+          .catch(report);
+        break;
+      case 'handoff':
+        popup(
+          'Stop the run and resume in your terminal?',
+          '<p>This stops the entire workflow, including pending steps. Files are kept.</p>' +
+            button('transfer:' + t.id, 'Stop and resume', 'primary'),
+        );
+        break;
+      case 'transfer':
       case 'terminal':
-        api('open', { slug: t.slug, harness: codes[t.agent] }).catch(report);
+        guarded(async () => {
+          const result = await api('studio', {
+            op: a === 'transfer' ? 'handoff' : 'terminal',
+            slug: t.slug,
+          });
+          note(result.output);
+          await sync();
+          paint();
+        });
+        break;
+      case 'newTerminal':
+        api('open', { slug: t.slug, harness: codes[t.agent] })
+          .then((r) => note(r.output))
+          .catch(report);
         break;
       case 'attach': {
         if (quick && globalThis.webkit?.messageHandlers?.focusflow) {
@@ -274,7 +321,16 @@ const studioApi = (() => {
             ['efficient', 'balanced', 'thorough']
               .map((x) => option(x, x, data.budget || 'balanced'))
               .join('') +
-            '</select></label><p>Up to 0, 2 or 4 subtasks. One run at a time, up to 30 minutes. Each step includes verification and one repair attempt. Provider charges may apply.</p><p>⌘ K Search · ⌘ J Compose · F Focus</p><a href="/?classic">Advanced dashboard</a>',
+            '</select></label><label>Delegation<select id="team">' +
+            option('solo', 'Selected agent only', data.team ? 'team' : 'solo') +
+            option(
+              'team',
+              'Team · route by task and verify independently',
+              data.team ? 'team' : 'solo',
+            ) +
+            '</select></label><p>Team shares task content, context and file access with installed providers (' +
+            esc(pool.join(', ')) +
+            '). The lead integrates the result. Extra provider charges may apply.</p><p>Up to 0, 2 or 4 subtasks. One run at a time, up to 30 minutes. Each step includes verification and one repair attempt. Provider charges may apply.</p><p>⌘ K Search · ⌘ J Compose · F Focus</p><a href="/?classic">Advanced dashboard</a>',
         );
         break;
       case 'reset':
@@ -288,12 +344,24 @@ const studioApi = (() => {
   function links(t) {
     const relatives = data.tasks.filter((x) => x.job?.parent === t.slug || x.slug === t.job?.parent);
     const final =
-      t.job?.state === 'done' ? t.chat.findLast((x) => x[0] !== 'You' && x[0] !== 'Verification') : null;
+      t.job?.state === 'done'
+        ? t.chat.findLast((x) => x[0] !== 'You' && !x[0].startsWith('Verification'))
+        : null;
     return (
       (final
         ? '<details class="delivery" open><summary>Delivered</summary><p>' +
           esc(final[1]) +
           '</p></details>'
+        : '') +
+      (t.files || [])
+        .map((f, i) => button('preview:' + t.id + ':' + i, 'Preview ' + esc(f), 'primary'))
+        .join('') +
+      (t.assignments?.length
+        ? '<details><summary>Agent choices</summary>' +
+          t.assignments
+            .map((x) => '<p>' + esc(x.agent + ' · ' + x.role + ' — ' + x.reason) + '</p>')
+            .join('') +
+          '</details>'
         : '') +
       (t.warning ? '<p>' + esc(t.warning) + '</p>' : '') +
       (t.job?.state === 'blocked'
@@ -302,7 +370,11 @@ const studioApi = (() => {
       relatives
         .map((x) => button('go:task/' + x.id, esc(x.title) + ' · ' + esc(x.job?.state), 'choice'))
         .join('') +
-      (!streams.has(t.id) ? button('terminal:' + t.id, 'Open terminal', 'small muted') : '')
+      (streams.has(t.id)
+        ? button('handoff:' + t.id, 'Take over in terminal', 'quiet')
+        : t.job || t.hasSession || t.live
+          ? button('terminal:' + t.id, t.live ? 'Focus terminal' : 'Resume in terminal', 'quiet')
+          : button('newTerminal:' + t.id, 'Start terminal session', 'small muted'))
     );
   }
   async function poll() {
@@ -429,6 +501,10 @@ const studioApi = (() => {
             .catch(report);
       });
       document.addEventListener('change', (e) => {
+        if (e.target.id === 'team') {
+          data.team = e.target.value === 'team';
+          save();
+        }
         if (e.target.id === 'model') data.modelAgent = active()?.agent ?? launchDraft().agent;
         if (['budget', 'model'].includes(e.target.id)) {
           data[e.target.id] = e.target.value.trim();

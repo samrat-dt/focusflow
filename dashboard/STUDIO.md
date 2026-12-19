@@ -17,3 +17,13 @@ The working folder is the task directory override, then the project folder, then
 The dashboard stores messages and run status in dashboard/studio.sqlite under the FocusFlow data root. The CLI reads this database in read-only mode when merging transcripts. Back up the data root while idle. Prompts, task notes entered in the workspace, pins and drafts use local browser storage. Search includes Studio messages and loaded terminal conversations.
 
 From the repository root run go test ./... and go vet ./... . From dashboard run node --test and node e2e/studio.mjs. The latter builds the CLI with a temporary data root and uses provider doubles. It does not require paid credentials.
+
+## Delegation and terminal handoff
+
+In the main workspace choose Run settings → Delegation → Team to allow installed providers to share background work. The default keeps each task with the selected provider. Team mode shares context, notes, task outputs and workspace access with providers and may incur charges. Availability is based on finding the CLI executable. Sign-in and quotas still apply. The floating composer has separate settings and uses the selected provider.
+
+The lead proposes steps and roles. FocusFlow tries untested providers for that role, then ranks workers by verified outcomes with smoothing. Less-used agents win ties, with random selection for exact ties. A different provider checks work when one is available. Agent choices shows the rationale. These local scores reflect model judgments and are not a benchmark.
+
+The terminal icon focuses a linked tab or asks the configured terminal to resume a saved session. Take over in terminal stops the running workflow after confirmation. Each headless invocation is separate. FocusFlow tracks the latest worker session per task, falling back to the planner before execution. Older Codex runs can be recovered when the original local thread matches unambiguously. Deleted logs or missing IDs may prevent resume. The task status is preserved.
+
+Preview runs supported static HTML in a sandbox on the existing dashboard, with relative JavaScript and CSS bundled locally. It blocks network resources and does not launch an external browser or dev server. Runtime verification still requires checking the result. Dynamic sites, external dependencies and assets over 6 MB are unsupported.

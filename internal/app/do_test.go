@@ -821,3 +821,33 @@ func TestDo_Auto_TimeLimitStopsTheRunAndSaysSo(t *testing.T) {
 		t.Errorf("status = %q, want timed_out", after.AutoRunStatus.String)
 	}
 }
+
+func TestTerminalHandoffDoesNotReopenOrDuplicate(t *testing.T) {
+	setupRoot(t)
+	seedTask(t, "handoff")
+	t.Setenv("FOCUSFLOW_TERM", "iTerm2")
+	db := openTestDB(t)
+	if _, err := db.Exec("UPDATE tasks SET status='done' WHERE slug='handoff'"); err != nil {
+		t.Fatal(err)
+	}
+	var scripts []string
+	restore := iterm.Stub(func(args []string) (string, error) {
+		scripts = append(scripts, args[1])
+		if len(scripts) > 1 {
+			return "found", nil
+		}
+		return "TAB-123", nil
+	})
+	defer restore()
+	args := []string{"handoff", "--terminal", "--harness", "codex", "--native-id", "saved-test-id", "--native-dir", t.TempDir()}
+	if cmdDo(args) != 0 || cmdDo(args) != 0 {
+		t.Fatal("terminal handoff failed")
+	}
+	if len(scripts) != 2 || !strings.Contains(scripts[0], "codex resume") || !strings.Contains(scripts[0], "saved-test-id") || !strings.Contains(scripts[1], "TAB-123") || strings.Contains(scripts[1], "codex resume") {
+		t.Fatal(scripts)
+	}
+	task, err := store.GetTask(db, "handoff")
+	if err != nil || task.Status != "done" || task.SessionID.String != "saved-test-id" {
+		t.Fatal(task, err)
+	}
+}

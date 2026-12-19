@@ -1,3 +1,4 @@
+import {previewCache,previewFiles,bundlePreview} from './studio-preview.js';
 import { studio } from './studio.js';
 import http from 'node:http';
 import fs from 'node:fs';
@@ -50,7 +51,7 @@ class HttpError extends Error {
   // `data` adds fields to the JSON error body (e.g. the project a failed capture had already created).
   constructor(status, message, data) { super(message); this.status = status; this.data = data; }
 }
-const CSP = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; font-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+const CSP = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-src 'self'; img-src 'self' data:; font-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
 function send(res, status, body, type, extra = {}) {
   res.writeHead(status, {
@@ -380,6 +381,7 @@ export function createApp({
     return p;
   };
 
+  const previews=previewCache();
   let engine;
   const runFocusCmd = (args, timeoutMs) =>
     focusRun(args, { env: focusEnv({ focusBin: config.focusBin, terminalApp: config.terminalApp }), timeoutMs });
@@ -935,6 +937,11 @@ export function createApp({
     const { pathname } = new URL(req.url, 'http://localhost');
 
     if (!pathname.startsWith('/api/')) {
+      if(pathname.startsWith('/preview/') && req.method==='GET'){
+        const html=previews.take(pathname);
+        if(!html)return fail(res,404,'Preview expired');
+        return send(res,200,html,'text/html; charset=utf-8',{'content-security-policy':"sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' data:; style-src 'unsafe-inline' data:; img-src data: blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'"});
+      }
       if (pathname.startsWith('/ui/')) {
         if (req.method !== 'GET') return fail(res, 405, 'method not allowed', { allow: 'GET' });
         return serveUi(res, pathname);
@@ -999,12 +1006,58 @@ export function createApp({
         const slug = params.get('slug');
         if (params.get('q'))
           return json(res, 200, { matches: engine.search(params.get('q').slice(0, 200)) });
-        return json(res, 200, { jobs: engine.jobs(), turns: slug ? engine.turns(slug) : [] });
+        const turns = slug ? engine.turns(slug) : [];
+        return json(res, 200, {
+          jobs: engine.jobs(),
+          turns,
+          files: previewFiles(turns),
+          assignments: slug ? engine.assignments(slug) : [],
+          available: engine.available(),
+        });
       }
       if (!need('POST')) return;
       const body = await readJson(req);
       const { slug, op } = body;
       if (!SLUG.test(slug) || !store.getTask(slug)) return fail(res, 404, 'Unknown task');
+      if (op === 'preview' || op === 'terminal' || op === 'handoff') {
+        const task = store.getTask(slug);
+        if (task.archived) return fail(res, 409, 'Archived task');
+        const cwd =
+          readWorkDir({ slug }) || readProjectsFull().find((p) => p.slug === task.project)?.work_dir;
+        if (op === 'preview') {
+          if (!cwd || !previewFiles(engine.turns(slug)).includes(body.file))
+            return fail(res, 400, 'Unknown preview');
+          try {
+            return json(res, 200, { url: previews.put(bundlePreview(cwd, body.file)) });
+          } catch {
+            return fail(res, 400, 'Preview requires local HTML and relative JS or CSS files under 6 MB');
+          }
+        }
+        if (op === 'handoff') {
+          try {
+            await engine.handoff(slug);
+          } catch (e) {
+            return fail(res, 409, e.message);
+          }
+        }
+        return serial(async () => {
+          refresh();
+          const job = engine.jobs().find((j) => j.slug === slug);
+          if (job?.state === 'running')
+            return fail(res, 409, 'Stop the run or wait for it to finish before resuming');
+          const native = job && !status.live.has(slug) ? engine.session(slug, cwd) : null;
+          const args = ['do', slug, '--terminal'];
+          if (native)
+            args.push('--harness', native.agent, '--native-id', native.sid, '--native-dir', native.cwd);
+          try {
+            const result = await runFocusCmd(args, 30000);
+            refresh();
+            return json(res, 200, { output: result.stdout.trim() });
+          } catch (e) {
+            return fail(res, 409, e.message);
+          }
+        });
+      }
       if (op === 'read' && Number.isSafeInteger(body.at)) engine.read(slug, body.at);
       else if (op === 'stop') engine.stop(slug);
       else if (op === 'start') {
