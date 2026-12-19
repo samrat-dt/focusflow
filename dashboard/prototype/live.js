@@ -1,0 +1,441 @@
+'use strict';
+const studioApi = (() => {
+  const codes = ['claude', 'codex', 'grok'];
+  const quick = location.search.includes('quick');
+  let projects = [],
+    busy = false,
+    stamp = '',
+    polling = false;
+  const report = (e) => note(e.message || String(e));
+  async function api(path, body) {
+    const r = await fetch('/api/' + path, {
+      method: body ? 'POST' : 'GET',
+      headers: {
+        'x-focusflow-token': localStorage.getItem('focusflow-token') || '',
+        'Content-Type': 'application/json',
+      },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    const result = await r.json();
+    if (!r.ok) throw Error(result.error || 'Request failed');
+    return result;
+  }
+  function preferences() {
+    const { tasks, projects: _, ...prefs } = data;
+    prefs.saved = tasks.map(({ slug, id, notes, draft, readAt, agent, request }) => ({
+      slug,
+      id,
+      notes,
+      draft,
+      readAt,
+      agent,
+      request,
+    }));
+    prefs.projectSlug = projects[data.launch?.project]?.slug;
+    return prefs;
+  }
+  function route() {
+    const raw = location.hash.slice(1).replace(/^\//, '');
+
+    if (raw.startsWith('task/')) {
+      const t = data.tasks.find((x) => x.slug === raw.slice(5));
+      if (t) return 'task/' + t.id;
+    }
+    return { home: 'workspace', projects: 'folder' }[raw] || raw || 'workspace';
+  }
+  function paint(end = false) {
+    const el = document.activeElement;
+    const id = el?.id,
+      start = el?.selectionStart,
+      finish = el?.selectionEnd;
+    draw(end);
+    if (['draft', 'request', 'filter'].includes(id)) {
+      const field = document.getElementById(id);
+      field?.focus({ preventScroll: true });
+      if (field && start != null) field.setSelectionRange(start, finish);
+    }
+  }
+  async function sync() {
+    const [all, p, j] = await Promise.all([api('tasks'), api('projects'), api('studio')]);
+    const saved = data.tasks.length ? data.tasks : data.saved || [];
+    const selected = projects[launchDraft().project]?.slug || data.projectSlug;
+    projects = p.projects;
+    data.projects = projects.map((x) => x.name);
+    launchDraft().project = projects.findIndex((x) => x.slug === selected);
+    delete data.projectSlug;
+    let next = Math.max(-1, ...saved.map((t) => t.id)) + 1;
+    streams.clear();
+    data.tasks = all.tasks
+      .filter((x) => !x.archived && (!x.kind || x.kind === 'regular'))
+      .map((x) => {
+        const old = saved.find((t) => t.slug === x.slug);
+        const job = j.jobs.find((y) => y.slug === x.slug);
+        const agent = old?.agent ?? Math.max(0, codes.indexOf(job?.agent || x.harness || 'codex'));
+        const t = Object.assign(old || { id: next++ }, {
+          slug: x.slug,
+          title: x.name,
+          job,
+          agent,
+          at: Math.max(job?.at || 0, Date.parse(x.updated_at || x.created_at) || 0),
+          status: x.status === 'done' ? 'done' : x.status === 'backlog' && !job ? 'saved' : 'progress',
+          project: projects.findIndex((y) => y.slug === x.project),
+          brief: old?.brief || old?.request || '',
+          notes: old?.notes || '',
+          draft: old?.draft || '',
+          chat: old?.chat || [],
+          unread: !!job && job.state !== 'running' && job.at !== old?.readAt,
+        });
+        if (job?.state === 'running') streams.set(t.id, { agent, body: job.info });
+        return t;
+      });
+    stamp = JSON.stringify(j.jobs);
+    save();
+  }
+  async function load(t) {
+    try {
+      const [detail, past, local] = await Promise.all([
+        api('tasks/' + t.slug),
+        api('history?slug=' + t.slug).catch((e) => ({ warnings: [e.message] })),
+        api('studio?slug=' + t.slug),
+      ]);
+      t.brief = detail.brief || t.request || '';
+      t.chat = [
+        ...(past.turns || []).map((x) => ({ ...x, at: Date.parse(x.at) })),
+        ...(past.includes_studio ? [] : local.turns),
+      ]
+        .sort((a, b) => a.at - b.at)
+        .map((x) => {
+          const i = Math.max(0, codes.indexOf(x.agent));
+          return [
+            x.role === 'user' ? 'You' : x.role === 'check' ? 'Verification' : agents[i],
+            x.text,
+            i,
+          ];
+        });
+      t.warning = (past.warnings || []).join(' ');
+      if (active() === t) paint(true);
+    } catch (e) {
+      report(e);
+    }
+  }
+  async function guarded(fn) {
+    if (busy) return;
+    busy = true;
+    try {
+      await fn();
+    } catch (e) {
+      report(e);
+    } finally {
+      busy = false;
+    }
+  }
+  async function start(t, text, background) {
+    await api('studio', {
+      op: 'start',
+      slug: t.slug,
+      text,
+      agent: codes[t.agent],
+      background,
+      model: data.modelAgent === t.agent ? data.model || undefined : undefined,
+      budget: data.budget,
+      memory: t.notes,
+    });
+    t.draft = '';
+    save();
+    await sync();
+    if (!background) go('task/' + t.id);
+    else {
+      go('workspace');
+      note('Running with ' + agents[t.agent]);
+    }
+    if (quick && background) globalThis.webkit?.messageHandlers.focusflow.postMessage('close');
+    if (active() === t) await load(t);
+  }
+  function launch(text, bg, later) {
+    return guarded(async () => {
+      const d = launchDraft();
+      const name =
+        text.split('\n')[0].replace(/\s+/g, ' ').replace(/^-+/, '').trim().slice(0, 90) || 'New task';
+      const result = await api('capture', {
+        name,
+        project: projects[d.project]?.slug,
+        note: text.slice(0, 2000),
+      });
+      await sync();
+      const t = data.tasks.find((x) => x.slug === result.slug);
+      if (!t) throw Error('Task saved. Reload to open it.');
+      t.request = text;
+      t.agent = d.agent;
+      data.launch = { text: '', agent: t.agent, project: -1 };
+      save();
+      draw();
+      if (text.length > 2000) await api('tasks/' + t.slug + '/brief', { text });
+      if (later) {
+        note('Saved for later');
+        return;
+      }
+      try {
+        await start(t, text, bg);
+      } catch (e) {
+        go('task/' + t.id);
+        throw e;
+      }
+    });
+  }
+  const send = (t, text, bg) => guarded(() => start(t, text, bg));
+  async function change(t, op, project) {
+    await api('studio', { slug: t.slug, op, project });
+    await sync();
+    paint();
+    if (op === 'done' || op === 'reopen')
+      note(op === 'done' ? 'Completed' : 'Reopened', () =>
+        change(t, op === 'done' ? 'reopen' : 'done').catch(report),
+      );
+  }
+  function project(name) {
+    return guarded(async () => {
+      const { path } = await api('pick-folder', { prompt: 'Choose a working folder for ' + name });
+      if (!path) return;
+      const { slug } = await api('projects/new', { name, work_dir: path });
+      await sync();
+      const index = projects.findIndex((x) => x.slug === slug);
+      launchDraft().project = index;
+      save();
+      if (route() === 'workspace') draw();
+      else go('project/' + index);
+    });
+  }
+  function edit(t, field, value) {
+    if (field === 'project')
+      return change(t, 'move', projects[Number(value)]?.slug ?? null).catch(report);
+    if (field === 'notes') return save();
+    return guarded(async () => {
+      const title = field === 'title';
+      await api(
+        'tasks/' + t.slug + (title ? '/edit' : '/brief'),
+        title ? { name: value } : { text: value },
+      );
+      t[field] = value;
+      paint();
+    });
+  }
+  function action(a, id, t, spec) {
+    switch (a) {
+      case 'done':
+        change(t, t.status === 'done' ? 'reopen' : 'done').catch(report);
+        break;
+      case 'file':
+        edit(t, 'project', spec.split(':')[2]);
+        break;
+      case 'startSaved':
+        send(t, t.request || t.brief || t.title, id === 'background');
+        break;
+      case 'stop':
+      case 'halt':
+        change(t, 'stop').catch(report);
+        break;
+      case 'retry': {
+        const prompt = t.chat.findLast((x) => x[0] === 'You')?.[1] || t.request;
+        if (prompt) send(t, prompt, false);
+        else note('Enter the request to try again');
+        break;
+      }
+      case 'terminal':
+        api('open', { slug: t.slug, harness: codes[t.agent] }).catch(report);
+        break;
+      case 'attach': {
+        const picker = document.createElement('input');
+        picker.type = 'file';
+        picker.multiple = true;
+        picker.onchange = () => Array.from(picker.files).forEach(attach);
+        picker.click();
+        break;
+      }
+      case 'capture':
+        globalThis.webkit?.messageHandlers.focusflow.postMessage('capture');
+        break;
+      case 'settings':
+      case 'options':
+        popup(
+          'Run settings',
+          '<label>Model ID for the selected agent<input class="wide" id="model" placeholder="Provider default" value="' +
+            esc(data.model) +
+            '"></label><label>Background work<select id="budget">' +
+            ['efficient', 'balanced', 'thorough']
+              .map((x) => option(x, x, data.budget || 'balanced'))
+              .join('') +
+            '</select></label><p>Up to 0, 2 or 4 subtasks. One run at a time, up to 30 minutes. Each step includes verification and one repair attempt. Provider charges may apply.</p><p>⌘ K Search · ⌘ J Compose · F Focus</p><a href="/?classic">Advanced dashboard</a>',
+        );
+        break;
+      case 'reset':
+      case 'confirm':
+        break;
+      default:
+        return false;
+    }
+    return true;
+  }
+  function links(t) {
+    const relatives = data.tasks.filter((x) => x.job?.parent === t.slug || x.slug === t.job?.parent);
+    const final =
+      t.job?.state === 'done' ? t.chat.findLast((x) => x[0] !== 'You' && x[0] !== 'Verification') : null;
+    return (
+      (final
+        ? '<details class="delivery" open><summary>Delivered</summary><p>' +
+          esc(final[1]) +
+          '</p></details>'
+        : '') +
+      (t.warning ? '<p>' + esc(t.warning) + '</p>' : '') +
+      (t.job?.state === 'blocked'
+        ? '<p>' + esc(t.job.info) + '</p>' + button('retry:' + t.id, 'Retry in chat', 'small muted')
+        : '') +
+      relatives
+        .map((x) => button('go:task/' + x.id, esc(x.title) + ' · ' + esc(x.job?.state), 'choice'))
+        .join('') +
+      (!streams.has(t.id) ? button('terminal:' + t.id, 'Open terminal', 'small muted') : '')
+    );
+  }
+  async function poll() {
+    if (busy || polling || dialog.open) return;
+    polling = true;
+    try {
+      const j = await api('studio');
+      if (stamp !== JSON.stringify(j.jobs)) {
+        await sync();
+        paint();
+        if (active()) await load(active());
+      }
+    } catch (e) {
+      report(e);
+    } finally {
+      polling = false;
+    }
+  }
+  let hits = [],
+    searchTimer;
+  function search(q) {
+    hits = [];
+    clearTimeout(searchTimer);
+    if (!q.trim()) return;
+    searchTimer = setTimeout(async () => {
+      try {
+        const result = await api('studio?q=' + encodeURIComponent(q.trim()));
+        if (filter === q && $('#results')) {
+          hits = result.matches;
+          $('#results').innerHTML = groups(listFor(route()));
+        }
+      } catch (e) {
+        report(e);
+      }
+    }, 180);
+  }
+  function read(t) {
+    t.readAt = t.job.at;
+    api('studio', { op: 'read', slug: t.slug, at: t.readAt }).catch(report);
+  }
+  async function attach(file) {
+    if (file.size > 8 * 1024 * 1024 || !file.size) return note('Choose a nonempty file under 8 MB');
+    const field = $('#request') || $('#draft');
+    const reader = new FileReader();
+    reader.onload = async () => {
+      try {
+        const result = await api('studio/attachment', {
+          name: file.name,
+          content: reader.result.split(',')[1],
+        });
+        if (field.isConnected) globalThis.attachFocusFile(result.file);
+        else note('Attachment saved. Drop it again in the current task.');
+      } catch (e) {
+        report(e);
+      }
+    };
+    reader.readAsDataURL(file);
+  }
+  async function boot() {
+    try {
+      if (quick) document.documentElement.classList.add('quick');
+      await sync();
+      draw();
+      for (const event of ['dragover', 'drop', 'paste'])
+        document.addEventListener(event, (e) => {
+          const transfer = e.clipboardData || e.dataTransfer;
+          if (
+            !transfer ||
+            (!$('#request') && !$('#draft')) ||
+            !Array.from(transfer.types).includes('Files')
+          )
+            return;
+          e.preventDefault();
+          if (event !== 'dragover') for (const file of transfer.files) attach(file);
+        });
+      setInterval(poll, 2500);
+      for (const [event, command] of [
+        ['new-task', 'new'],
+        ['new-project', 'newProject'],
+        ['search', 'search'],
+      ]) {
+        addEventListener('ff:' + event, () => globalThis.action(command));
+      }
+      addEventListener('hashchange', () => {
+        if (/^#\/(memory|settings|about|help)(\/|$)/.test(location.hash))
+          location.assign('/?classic' + location.hash);
+      });
+      addEventListener('focus', () => {
+        if (!busy && !dialog.open)
+          sync()
+            .then(() => paint())
+            .catch(report);
+      });
+      document.addEventListener('change', (e) => {
+        if (e.target.id === 'model') data.modelAgent = active()?.agent ?? launchDraft().agent;
+        if (['budget', 'model'].includes(e.target.id)) {
+          data[e.target.id] = e.target.value.trim();
+          save();
+        }
+        if (e.target.id === 'launchAgent') {
+          delete data.model;
+          save();
+        }
+      });
+      document.addEventListener('keydown', (e) => {
+        if (quick && e.key === 'Escape' && !dialog.open)
+          globalThis.webkit?.messageHandlers.focusflow.postMessage('close');
+      });
+    } catch (e) {
+      $('#shell').innerHTML =
+        '<section class="page"><h1>Focusflow</h1><p>' +
+        esc(e.message) +
+        '</p><a href="/?classic">Reconnect dashboard</a></section>';
+    }
+  }
+  return {
+    boot,
+    read,
+    search,
+    matches: (t) => hits.includes(t.slug),
+    launch,
+    action,
+    project,
+    send,
+    load,
+    preferences,
+    route,
+    edit,
+    links,
+    tools: () => button('newProject', '+', 'small', 'Create project'),
+    extras: () =>
+      button('attach', 'Attach', 'small muted') +
+      button('options', 'Run settings', 'small muted') +
+      (globalThis.webkit?.messageHandlers?.focusflow
+        ? button('capture', 'Screenshot', 'small muted')
+        : ''),
+  };
+})();
+
+globalThis.attachFocusFile = (file) => {
+  const field = $('#request') || $('#draft');
+  if (!field) return;
+  field.value += '\nAttachment: ' + file + '\n';
+  field.dispatchEvent(new Event('input', { bubbles: true }));
+  field.focus();
+};

@@ -27,6 +27,11 @@ import { VIEWS } from './views/index.js';
 })();
 
 const mini = document.documentElement.classList.contains('mini');
+if (document.documentElement.hasAttribute('data-studio') && !location.search.includes('classic') && ((!mini && location.hash === '#/home') || location.hash === '#/quick')) {
+  try {
+    if (localStorage.getItem('focusflow-token')) location.replace(location.hash === '#/quick' ? '/studio/?quick' : '/studio/');
+  } catch {}
+}
 
 // ---------- shell ----------
 const NAV = [

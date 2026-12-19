@@ -39,13 +39,13 @@ func fetchNeeds(_ port: Int) -> NeedsSnapshot? {
         defer { sem.signal() }
         guard (resp as? HTTPURLResponse)?.statusCode == 200, let data = data,
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
-        let items = (json["items"] as? [[String: Any]] ?? []).map { i in
+        let items = (json["items"] as? [[String: Any]] ?? []).filter { ($0["kind"] as? String) != "review" }.map { i in
             Need(key: i["key"] as? String ?? "", fp: i["fp"] as? String ?? "", kind: i["kind"] as? String ?? "",
                  slug: i["slug"] as? String ?? "", name: i["name"] as? String ?? "", detail: i["detail"] as? String ?? "",
                  urgent: i["urgent"] as? Bool ?? false, project: i["project"] as? String ?? "")
         }
         let notify = json["notify"] as? [String: Any] ?? [:]
-        result = NeedsSnapshot(badge: json["badge"] as? Int ?? 0, total: json["total"] as? Int ?? items.count, items: items,
+        result = NeedsSnapshot(badge: items.count, total: items.count, items: items,
                                notifyEnabled: notify["enabled"] as? Bool ?? true, quiet: notify["quiet"] as? Bool ?? false)
     }.resume()
     _ = sem.wait(timeout: .now() + 4)
@@ -63,7 +63,7 @@ func postJSON(_ path: String, _ body: [String: Any]) {
     URLSession.shared.dataTask(with: req).resume()
 }
 
-let kindLabel = ["question": "Question for you", "review": "Ready for your review", "failed": "A background run stopped",
+let kindLabel = ["question": "Question for you", "result": "Focusflow", "failed": "A background run stopped",
                  "stalled": "Might be stuck", "overdue": "Overdue", "waiting": "Waiting on someone"]
 
 func serverUp(_ port: Int) -> Bool {
@@ -130,7 +130,29 @@ final class Board: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
 
     // The page asks to close its window (the quick-capture window, after adding a task or on Esc).
     func userContentController(_ c: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard message.frameInfo.isMainFrame, message.frameInfo.securityOrigin.host == "127.0.0.1",
+              message.frameInfo.securityOrigin.port == readPort() else { return }
         if (message.body as? String) == "close" { onClose?() }
+        guard (message.body as? String) == "capture", web.url?.path == "/studio" || web.url?.path == "/studio/" else { return }
+        let window = web.window
+        let dir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".focusflow/attachments")
+        let file = dir.appendingPathComponent(UUID().uuidString + ".png")
+        do {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+            process.arguments = ["-i", "-x", file.path]
+            process.terminationHandler = { _ in
+                DispatchQueue.main.async {
+                    window?.makeKeyAndOrderFront(nil)
+                    if FileManager.default.fileExists(atPath: file.path) {
+                        self.web.callAsyncJavaScript("globalThis.attachFocusFile(file)", arguments: ["file": file.path], in: nil, in: .page, completionHandler: nil)
+                    }
+                }
+            }
+            window?.orderOut(nil)
+            try process.run()
+        } catch { window?.makeKeyAndOrderFront(nil) }
     }
 
     func url() -> URL {
@@ -225,7 +247,7 @@ final class App: NSObject, NSApplicationDelegate {
 
     // ---- quick capture: a small floating window from anywhere (Control-Option-N) ----
     func setupQuickWindow() {
-        quickWin = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 620, height: 96),
+        quickWin = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 720, height: 360),
                            styleMask: [.titled, .closable, .fullSizeContentView],
                            backing: .buffered, defer: false)
         quickWin.titleVisibility = .hidden
@@ -240,7 +262,7 @@ final class App: NSObject, NSApplicationDelegate {
     @objc func showQuick() {
         if let s = NSScreen.main {
             let f = s.visibleFrame
-            quickWin.setFrameOrigin(NSPoint(x: f.midX - 310, y: f.maxY - f.height * 0.28))
+            quickWin.setFrameOrigin(NSPoint(x: f.midX - 360, y: f.midY - 110))
         }
         quickBoard.load()
         NSApp.activate(ignoringOtherApps: true)
@@ -386,17 +408,15 @@ final class Notices: NSObject, UNUserNotificationCenterDelegate {
     private var seen = Set<String>()
     private var primed = false
     private var held = 0
-    private let worthABanner: Set<String> = ["question", "review", "failed", "stalled"]
+    private let worthABanner: Set<String> = ["question", "failed", "stalled", "result"]
 
     func setup() {
         let c = UNUserNotificationCenter.current()
         c.delegate = self
         let reply = UNTextInputNotificationAction(identifier: "reply", title: "Reply", options: [], textInputButtonTitle: "Send", textInputPlaceholder: "Your answer…")
-        let approve = UNNotificationAction(identifier: "approve", title: "Approve", options: [])
         let open = UNNotificationAction(identifier: "open", title: "Open", options: [.foreground])
         c.setNotificationCategories([
             UNNotificationCategory(identifier: "question", actions: [reply, open], intentIdentifiers: [], options: []),
-            UNNotificationCategory(identifier: "review", actions: [approve, open], intentIdentifiers: [], options: []),
             UNNotificationCategory(identifier: "other", actions: [open], intentIdentifiers: [], options: []),
         ])
         c.requestAuthorization(options: [.alert, .sound]) { _, _ in }
@@ -429,9 +449,9 @@ final class Notices: NSObject, UNUserNotificationCenterDelegate {
         let c = UNMutableNotificationContent()
         c.title = (i.urgent ? "Urgent · " : "") + (kindLabel[i.kind] ?? "Focusflow")
         c.subtitle = i.name
-        c.body = i.kind == "review" ? "Claude says this is finished." : i.detail
+        c.body = i.detail
         c.sound = .default
-        c.categoryIdentifier = i.kind == "question" ? "question" : i.kind == "review" ? "review" : "other"
+        c.categoryIdentifier = i.kind == "question" ? "question" : "other"
         c.userInfo = ["slug": i.slug]
         UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: i.key + "|" + i.fp, content: c, trigger: nil))
     }
@@ -449,8 +469,6 @@ final class Notices: NSObject, UNUserNotificationCenterDelegate {
             if let text = (r as? UNTextInputNotificationResponse)?.userText.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty, !slug.isEmpty {
                 postJSON("/api/tasks/\(slug)/reply", ["text": text])
             }
-        case "approve":
-            if !slug.isEmpty { postJSON("/api/tasks/\(slug)/action", ["action": "approve"]) }
         default:
             DispatchQueue.main.async { self.app?.openRoute(slug.isEmpty ? "/home" : "/task/\(slug)") }
         }

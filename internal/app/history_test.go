@@ -99,3 +99,26 @@ func TestJournalRecoveryOnlyMatchingSession(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestStudioHistory(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("FOCUSFLOW_ROOT", root)
+	h := taskHistory{}
+	if err := appendStudio(&h, "one"); err != nil || h.IncludesStudio {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(root, "dashboard"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", filepath.Join(root, "dashboard", "studio.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err = db.Exec("CREATE TABLE turns(id INTEGER PRIMARY KEY,at INTEGER,slug TEXT,agent TEXT,role TEXT,text TEXT); INSERT INTO turns VALUES(1,1000,'one','grok','assistant','saved'),(2,1000,'other','codex','user','private')"); err != nil {
+		t.Fatal(err)
+	}
+	if err := appendStudio(&h, "one"); err != nil || !h.IncludesStudio || len(h.Turns) != 1 || h.Turns[0].Text != "saved" {
+		t.Fatal(err, h)
+	}
+}

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"focusflow/internal/store"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -21,8 +22,9 @@ type chatTurn struct {
 	Text  string `json:"text"`
 }
 type taskHistory struct {
-	Turns    []chatTurn `json:"turns"`
-	Warnings []string   `json:"warnings"`
+	IncludesStudio bool       `json:"includes_studio,omitempty"`
+	Turns          []chatTurn `json:"turns"`
+	Warnings       []string   `json:"warnings"`
 }
 
 func initHistory(db *sql.DB) error {
@@ -321,6 +323,9 @@ func historyFor(db *sql.DB, t *store.Task) (taskHistory, error) {
 			return h, err
 		}
 	}
+	if err := appendStudio(&h, t.Slug); err != nil {
+		h.Warnings = append(h.Warnings, "Workspace history unavailable: "+err.Error())
+	}
 	sort.SliceStable(h.Turns, func(i, j int) bool {
 		a, _ := time.Parse(time.RFC3339Nano, h.Turns[i].At)
 		b, _ := time.Parse(time.RFC3339Nano, h.Turns[j].At)
@@ -368,4 +373,48 @@ func indexedThread(marker string) string {
 		return ""
 	}
 	return id
+}
+
+// The dashboard owns this database. Reading in mode=ro leaves CLI-only installations untouched.
+func appendStudio(h *taskHistory, slug string) error {
+	root, err := dataRoot()
+	if err != nil {
+		return err
+	}
+	file, err := filepath.Abs(filepath.Join(root, "dashboard", "studio.sqlite"))
+	if err != nil {
+		return err
+	}
+	if _, err = os.Stat(file); os.IsNotExist(err) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	dsn := url.URL{Scheme: "file", Path: file, RawQuery: "mode=ro&_pragma=busy_timeout(3000)"}
+	db, err := sql.Open("sqlite", dsn.String())
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	rows, err := db.Query("SELECT at,agent,role,text FROM turns WHERE slug=? ORDER BY id", slug)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	var turns []chatTurn
+	for rows.Next() {
+		var ms int64
+		var m chatTurn
+		if err := rows.Scan(&ms, &m.Agent, &m.Role, &m.Text); err != nil {
+			return err
+		}
+		m.At = time.UnixMilli(ms).UTC().Format(time.RFC3339Nano)
+		turns = append(turns, m)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	h.IncludesStudio = true
+	h.Turns = append(h.Turns, turns...)
+	return nil
 }

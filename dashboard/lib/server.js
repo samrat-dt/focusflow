@@ -1,3 +1,4 @@
+import { studio } from './studio.js';
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -29,6 +30,12 @@ import { helpContent, appFragments } from './help.js';
 
 const PUBLIC_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
 const STATIC = {
+  '/studio/': ['../prototype/live.html','text/html; charset=utf-8'],
+  '/studio/live.js': ['../prototype/live.js','text/javascript'],
+  '/studio/studio.js': ['../prototype/studio.js','text/javascript'],
+  '/studio/icons.js': ['../prototype/icons.js','text/javascript'],
+  '/studio/studio.css': ['../prototype/studio.css','text/css'],
+  '/studio/favicon.svg': ['../prototype/favicon.svg','image/svg+xml'],
   '/': ['ui/index.html', 'text/html; charset=utf-8'],
   '/help.js': ['help.js', 'text/javascript; charset=utf-8'],
   '/help.css': ['help.css', 'text/css; charset=utf-8'],
@@ -88,7 +95,7 @@ function readText(file) {
 }
 
 // JSON only (a cross-site form or text/plain POST cannot be JSON), size-limited.
-function readJson(req) {
+function readJson(req, max = MAX_BODY) {
   return new Promise((resolve, reject) => {
     if (!/^application\/json\s*(;|$)/i.test(req.headers['content-type'] ?? '')) {
       req.resume();
@@ -98,11 +105,11 @@ function readJson(req) {
     let size = 0;
     req.on('data', c => {
       size += c.length;
-      if (size <= MAX_BODY) chunks.push(c);
+      if (size <= max) chunks.push(c);
     });
     req.on('error', reject);
     req.on('end', () => {
-      if (size > MAX_BODY) return reject(new HttpError(413, 'body too large'));
+      if (size > max) return reject(new HttpError(413, 'body too large'));
       let body;
       try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { return reject(new HttpError(400, 'body is not valid JSON')); }
       if (body === null || typeof body !== 'object' || Array.isArray(body)) return reject(new HttpError(400, 'body must be a JSON object'));
@@ -373,6 +380,7 @@ export function createApp({
     return p;
   };
 
+  let engine;
   const runFocusCmd = (args, timeoutMs) =>
     focusRun(args, { env: focusEnv({ focusBin: config.focusBin, terminalApp: config.terminalApp }), timeoutMs });
 
@@ -935,7 +943,8 @@ export function createApp({
       if (!entry) return fail(res, 404, 'not found');
       if (req.method !== 'GET') return fail(res, 405, 'method not allowed', { allow: 'GET' });
       let body = readText(path.join(PUBLIC_DIR, entry[0]));
-      if (body !== null && pathname === '/') body = withHelpData(body, port);
+      if (pathname === '/studio/studio.css' && body) body = body.replace('../public/ui/fonts/', '/ui/fonts/');
+      if (body !== null && pathname === '/') body = withHelpData(body, port).replace('<html ', '<html data-studio ');
       return body === null ? fail(res, 404, 'not found') : send(res, 200, body, entry[1]);
     }
 
@@ -947,6 +956,77 @@ export function createApp({
       return false;
     };
 
+    if (pathname === '/api/studio/attachment') {
+      if (!need('POST')) return;
+      const { name, content } = await readJson(req, 12 * 1024 * 1024);
+      if (
+        typeof name !== 'string' ||
+        typeof content !== 'string' ||
+        !content.length ||
+        /[^a-zA-Z0-9+/=]/.test(content)
+      )
+        return fail(res, 400, 'Invalid attachment');
+      const folder = path.join(config.focusRoot, 'attachments');
+      fs.mkdirSync(folder, { recursive: true, mode: 0o700 });
+      const file = path.join(
+        folder,
+        crypto.randomUUID() + '-' + name.replace(/[^a-z0-9._-]/gi, '_').slice(-96),
+      );
+      fs.writeFileSync(file, Buffer.from(content, 'base64'), { flag: 'wx', mode: 0o600 });
+      return json(res, 200, { file });
+    }
+    if (pathname === '/api/studio') {
+      const update = (slug, args) =>
+        serial(async () => {
+          await runFocusCmd(['update', 'task', slug, ...args], 15000);
+          refresh();
+        });
+      engine ??= studio({
+        config,
+        task: (slug) => {
+          const t = store.getTask(slug);
+          return t && view(t);
+        },
+        projects: readProjectsFull,
+        dir: (slug) => readWorkDir({ slug }),
+        create: (body) => serial(() => captureTask(body)),
+        update,
+        history: async (slug) =>
+          JSON.parse((await runFocusCmd(['transcript', slug, '--json'], 30000)).stdout),
+      });
+      if (req.method === 'GET') {
+        const params = new URL(req.url, 'http://localhost').searchParams;
+        const slug = params.get('slug');
+        if (params.get('q'))
+          return json(res, 200, { matches: engine.search(params.get('q').slice(0, 200)) });
+        return json(res, 200, { jobs: engine.jobs(), turns: slug ? engine.turns(slug) : [] });
+      }
+      if (!need('POST')) return;
+      const body = await readJson(req);
+      const { slug, op } = body;
+      if (!SLUG.test(slug) || !store.getTask(slug)) return fail(res, 404, 'Unknown task');
+      if (op === 'read' && Number.isSafeInteger(body.at)) engine.read(slug, body.at);
+      else if (op === 'stop') engine.stop(slug);
+      else if (op === 'start') {
+        try {
+          await engine.start(body);
+        } catch (e) {
+          return fail(res, 409, e.message);
+        }
+      } else {
+        if (engine.jobs().some((j) => j.slug === slug && j.state === 'running'))
+          return fail(res, 409, 'Stop the run first');
+        if (op === 'done' || op === 'reopen')
+          await update(slug, ['--status', op === 'done' ? 'done' : 'in-progress']);
+        else if (
+          op === 'move' &&
+          (body.project === null || readProjects().some((p) => p.slug === body.project))
+        )
+          await update(slug, body.project ? ['--project', body.project] : ['--clear-project']);
+        else return fail(res, 400, 'Invalid action');
+      }
+      return json(res, 200, { ok: true });
+    }
     if (pathname === '/api/inbox') {
       if (!need('GET')) return;
       return json(res, 200, buildInbox({ store, device: config.device, live: status.live }));
@@ -954,8 +1034,29 @@ export function createApp({
     if (pathname === '/api/needs-you') {
       if (!need('GET')) return;
       if (req.headers['x-focusflow-client'] === 'mac-app') appSeenAt = now().getTime();
-      const quietSpec = config.tunables.quiet_hours === undefined ? '22:00-08:00' : config.tunables.quiet_hours;
-      return json(res, 200, { ...needsYou(), notify: { enabled: config.tunables.notifications !== false, quiet: inQuietHours(now(), quietSpec) } });
+      const quietSpec =
+        config.tunables.quiet_hours === undefined ? '22:00-08:00' : config.tunables.quiet_hours;
+      const needs = needsYou();
+      if (engine && req.headers['x-focusflow-client'] === 'mac-app') {
+        const updates = engine
+          .unread()
+          .map((j) => ({
+            key: 'studio:' + j.slug,
+            fp: String(j.at),
+            slug: j.slug,
+            kind: 'result',
+            name: store.getTask(j.slug)?.name || j.slug,
+            detail: j.state === 'blocked' ? 'Run stopped. Open for details.' : j.info,
+          }));
+        needs.items = [...updates, ...needs.items];
+      }
+      return json(res, 200, {
+        ...needs,
+        notify: {
+          enabled: config.tunables.notifications !== false,
+          quiet: inQuietHours(now(), quietSpec),
+        },
+      });
     }
     if (pathname === '/api/memories') {
       if (!need('GET')) return;
