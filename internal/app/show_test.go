@@ -46,7 +46,7 @@ func showListEditDB(t *testing.T) (string, *sql.DB) {
 }
 
 // captureStdout redirects os.Stdout and os.Stderr during f and returns
-// combined output.
+// stderr followed by stdout, always in that order.
 func captureStdout(t *testing.T, f func()) string {
 	t.Helper()
 	rOut, wOut, err := os.Pipe()
@@ -61,23 +61,21 @@ func captureStdout(t *testing.T, f func()) string {
 	oldErr := os.Stderr
 	os.Stdout = wOut
 	os.Stderr = wErr
-	done := make(chan string, 2)
+	outText, errText := make(chan string, 1), make(chan string, 1)
 	go func() {
 		b, _ := io.ReadAll(rOut)
-		done <- string(b)
+		outText <- string(b)
 	}()
 	go func() {
 		b, _ := io.ReadAll(rErr)
-		done <- string(b)
+		errText <- string(b)
 	}()
 	f()
 	wOut.Close()
 	wErr.Close()
 	os.Stdout = oldOut
 	os.Stderr = oldErr
-	a := <-done
-	b := <-done
-	return a + b
+	return <-errText + <-outText
 }
 
 func TestCmdShowTaskHappyPath(t *testing.T) {
