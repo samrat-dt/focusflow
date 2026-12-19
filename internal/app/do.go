@@ -38,6 +38,9 @@ func cmdDo(args []string) int {
 	}
 	query := args[0]
 	fs := flagSet("do")
+	terminal := fs.Bool("terminal", false, "focus or resume an existing session without changing task status")
+	native := fs.String("native-id", "", "saved Studio session to resume in the terminal")
+	nativeDir := fs.String("native-dir", "", "original Studio working directory")
 	fresh := fs.Bool("fresh", false, "discard existing session and re-bootstrap")
 	dangerSkip := fs.Bool("dangerously-skip-permissions", false, "pass --dangerously-skip-permissions through to claude")
 	here := fs.Bool("here", false, "bind the current harness session to this task instead of spawning a tab")
@@ -102,6 +105,16 @@ func cmdDo(args []string) int {
 	if _, err := historyFor(db, task); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
+	}
+	if *terminal {
+		if *fresh || *here || *auto || *force || *queue || *dangerSkip || withText != "" {
+			return 2
+		}
+		if err := openExistingTerminal(db, task, *harness, *native, *nativeDir); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		return 0
 	}
 	if *queue {
 		if *here || *auto || *force || *fresh || *dangerSkip || (*harness != "" && *harness != "codex") || agentOf(task) != "codex" || !task.SessionID.Valid || strings.HasPrefix(task.SessionID.String, "pending-") || task.Status == "done" || strings.TrimSpace(withText) == "" {
@@ -834,4 +847,53 @@ func markAutoRunDead(db *sql.DB, slug string) error {
 func sessionHasTranscript(task *store.Task) bool {
 	_, err := sessionJSONLPath(task)
 	return err == nil
+}
+
+// A terminal handoff never bootstraps a new conversation or reopens completed work.
+func openExistingTerminal(db *sql.DB, t *store.Task, agent, sid, cwd string) error {
+	if sid == "" {
+		sid = t.SessionID.String
+		agent = agentOf(t)
+		cwd = t.WorkDir
+	}
+	if t.AutoRunStatus.String == "running" {
+		return fmt.Errorf("wait for the active run to finish")
+	}
+	if sid == t.SessionID.String && t.TerminalRef.Valid {
+		found, err := iterm.FocusTab(t.TerminalRef.String)
+		if err != nil {
+			return err
+		}
+		if found {
+			fmt.Println("Focused existing terminal")
+			return nil
+		}
+	}
+	if !safeSession.MatchString(sid) || strings.HasPrefix(sid, "pending-") {
+		return fmt.Errorf("no saved session ID yet")
+	}
+	if isSessionLive(sid) || (t.SessionID.Valid && sid != t.SessionID.String && isSessionLive(t.SessionID.String)) {
+		return fmt.Errorf("session already active without a focusable tab")
+	}
+	if !filepath.IsAbs(cwd) || strings.ContainsAny(cwd, "\r\n") {
+		return fmt.Errorf("missing original working directory")
+	}
+	prefix := map[string]string{"codex": "codex resume ", "claude": "claude --resume ", "grok": "grok --resume "}[agent]
+	if prefix == "" {
+		return fmt.Errorf("unknown provider")
+	}
+	env := map[string]string{"FOCUSFLOW_TASK": t.Slug}
+	if t.ProjectSlug.Valid {
+		env["FOCUSFLOW_PROJECT"] = t.ProjectSlug.String
+	}
+	ref, err := iterm.SpawnTab(t.Slug, cwd, prefix+iterm.ShellQuote(sid), env)
+	if err != nil {
+		return err
+	}
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	_, err = db.Exec("UPDATE tasks SET terminal_ref=?,session_id=?,harness=?,session_last_resumed=?,session_started=CASE WHEN session_id=? THEN session_started ELSE ? END WHERE slug=?", ref, sid, agent, now, sid, now, t.Slug)
+	if err == nil {
+		fmt.Println("Sent resume command to terminal")
+	}
+	return err
 }

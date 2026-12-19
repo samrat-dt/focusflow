@@ -8,7 +8,7 @@ browser. Safe to re-run; it rebuilds the bundle in place.
     npm run app            # ~/Applications/Focusflow.app
     npm run app -- /Applications   # or another directory
 """
-import os, shutil, subprocess, sys, tempfile
+import os, shutil, subprocess, sys
 from PIL import Image, ImageDraw
 
 NAME = "Focusflow"
@@ -69,7 +69,7 @@ def draw_icon(size=1024):
     img = Image.new("RGBA", (S, S), (0, 0, 0, 0))
     # vertical gradient background clipped to a macOS-style squircle-ish rounded square
     grad = Image.new("RGBA", (S, S))
-    top, bot = (99, 102, 241), (30, 27, 75)
+    top, bot = (46, 46, 49), (16, 16, 18)
     px = grad.load()
     for y in range(S):
         t = y / (S - 1)
@@ -81,27 +81,14 @@ def draw_icon(size=1024):
     ImageDraw.Draw(mask).rounded_rectangle((m, m, S - m, S - m), radius=int(S * 0.225), fill=255)
     img.paste(grad, (0, 0), mask)
     d = ImageDraw.Draw(img)
-    # ring
-    cx = cy = S // 2
-    R, W = int(S * 0.26), int(S * 0.055)
-    d.ellipse((cx - R, cy - R, cx + R, cy + R), outline=(255, 255, 255, 235), width=W)
-    # check mark
-    pts = [(cx - R * 0.42, cy + R * 0.04), (cx - R * 0.09, cy + R * 0.36), (cx + R * 0.44, cy - R * 0.30)]
-    d.line(pts, fill=(255, 255, 255, 255), width=int(W * 1.1), joint="curve")
-    for p in (pts[0], pts[-1]):
-        r = int(W * 0.55)
-        d.ellipse((p[0] - r, p[1] - r, p[0] + r, p[1] + r), fill=(255, 255, 255, 255))
+    # Both stems have a full crossbar at Dock sizes.
+    for offset in (0, 14):
+        points = [(6,5),(18,5),(16.8,10),(10,10),(9.1,14),(15,14),(13.8,19),(8,19),(6,27),(1,27)]
+        d.polygon([((x + offset + 5) * S / 43, (y + 5.5) * S / 43) for x,y in points], fill=(246,245,242,255))
     return img
 
 def build_icns(path):
-    base = draw_icon(1024)
-    with tempfile.TemporaryDirectory() as td:
-        iconset = os.path.join(td, "AppIcon.iconset")
-        os.makedirs(iconset)
-        for s in (16, 32, 128, 256, 512):
-            base.resize((s, s), Image.LANCZOS).save(os.path.join(iconset, f"icon_{s}x{s}.png"))
-            base.resize((s * 2, s * 2), Image.LANCZOS).save(os.path.join(iconset, f"icon_{s}x{s}@2x.png"))
-        subprocess.check_call(["iconutil", "-c", "icns", iconset, "-o", path])
+    draw_icon(1024).save(path, format="ICNS")
 
 SWIFT_SRC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "mac", "Focusflow.swift")
 

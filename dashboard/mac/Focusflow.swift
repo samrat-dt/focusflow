@@ -39,13 +39,13 @@ func fetchNeeds(_ port: Int) -> NeedsSnapshot? {
         defer { sem.signal() }
         guard (resp as? HTTPURLResponse)?.statusCode == 200, let data = data,
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
-        let items = (json["items"] as? [[String: Any]] ?? []).map { i in
+        let items = (json["items"] as? [[String: Any]] ?? []).filter { ($0["kind"] as? String) != "review" }.map { i in
             Need(key: i["key"] as? String ?? "", fp: i["fp"] as? String ?? "", kind: i["kind"] as? String ?? "",
                  slug: i["slug"] as? String ?? "", name: i["name"] as? String ?? "", detail: i["detail"] as? String ?? "",
                  urgent: i["urgent"] as? Bool ?? false, project: i["project"] as? String ?? "")
         }
         let notify = json["notify"] as? [String: Any] ?? [:]
-        result = NeedsSnapshot(badge: json["badge"] as? Int ?? 0, total: json["total"] as? Int ?? items.count, items: items,
+        result = NeedsSnapshot(badge: items.count, total: items.count, items: items,
                                notifyEnabled: notify["enabled"] as? Bool ?? true, quiet: notify["quiet"] as? Bool ?? false)
     }.resume()
     _ = sem.wait(timeout: .now() + 4)
@@ -63,7 +63,7 @@ func postJSON(_ path: String, _ body: [String: Any]) {
     URLSession.shared.dataTask(with: req).resume()
 }
 
-let kindLabel = ["question": "Question for you", "review": "Ready for your review", "failed": "A background run stopped",
+let kindLabel = ["question": "Question for you", "result": "Focusflow", "failed": "A background run stopped",
                  "stalled": "Might be stuck", "overdue": "Overdue", "waiting": "Waiting on someone"]
 
 func serverUp(_ port: Int) -> Bool {
@@ -115,6 +115,8 @@ final class Board: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
     let route: String
     var retry: Timer?
     var onClose: (() -> Void)?
+    var onTask: ((String) -> Void)?
+    var onHeight: ((CGFloat) -> Void)?
 
     init(mini: Bool, route: String = "%2Fhome") {
         self.mini = mini
@@ -130,7 +132,51 @@ final class Board: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
 
     // The page asks to close its window (the quick-capture window, after adding a task or on Esc).
     func userContentController(_ c: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard message.frameInfo.isMainFrame, message.frameInfo.securityOrigin.host == "127.0.0.1",
+              message.frameInfo.securityOrigin.port == readPort() else { return }
+        if let data = message.body as? [String: Any] {
+            if let slug = data["task"] as? String, slug.range(of: "^[a-z0-9-]{1,128}$", options: .regularExpression) != nil {
+                onTask?(slug)
+            }
+            if let height = data["height"] as? NSNumber { onHeight?(CGFloat(height.doubleValue)) }
+        }
         if (message.body as? String) == "close" { onClose?() }
+        guard web.url?.path == "/studio" || web.url?.path == "/studio/" else { return }
+        if (message.body as? String) == "files", let panel = web.window {
+            let picker = NSOpenPanel()
+            picker.allowsMultipleSelection = true
+            picker.canChooseDirectories = true
+            panel.orderOut(nil)
+            picker.begin { result in
+                panel.makeKeyAndOrderFront(nil)
+                if result == .OK {
+                    for url in picker.urls {
+                        self.web.callAsyncJavaScript("globalThis.attachFocusFile(file)", arguments: ["file": url.path], in: nil, in: .page, completionHandler: nil)
+                    }
+                }
+            }
+            return
+        }
+        guard (message.body as? String) == "capture" else { return }
+        let window = web.window
+        let dir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".focusflow/attachments")
+        let file = dir.appendingPathComponent(UUID().uuidString + ".png")
+        do {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+            process.arguments = ["-i", "-x", file.path]
+            process.terminationHandler = { _ in
+                DispatchQueue.main.async {
+                    window?.makeKeyAndOrderFront(nil)
+                    if FileManager.default.fileExists(atPath: file.path) {
+                        self.web.callAsyncJavaScript("globalThis.attachFocusFile(file)", arguments: ["file": file.path], in: nil, in: .page, completionHandler: nil)
+                    }
+                }
+            }
+            window?.orderOut(nil)
+            try process.run()
+        } catch { window?.makeKeyAndOrderFront(nil) }
     }
 
     func url() -> URL {
@@ -157,6 +203,16 @@ final class Board: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) { showDown() }
 }
 
+final class ComposerPanel: NSPanel {
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { false }
+    override func resignKey() {
+        super.resignKey()
+        if isVisible && attachedSheet == nil { orderOut(nil) }
+    }
+    override func cancelOperation(_ sender: Any?) { orderOut(nil) }
+}
+
 final class App: NSObject, NSApplicationDelegate {
     var main: NSWindow!
     var miniWin: NSPanel!
@@ -171,6 +227,7 @@ final class App: NSObject, NSApplicationDelegate {
         main = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1320, height: 860),
                         styleMask: [.titled, .closable, .miniaturizable, .resizable],
                         backing: .buffered, defer: false)
+        main.isReleasedWhenClosed = false
         main.title = "Focusflow"
         main.contentView = mainBoard.web
         main.center()
@@ -223,28 +280,63 @@ final class App: NSObject, NSApplicationDelegate {
         mainBoard.web.evaluateJavaScript("location.hash = '#\(route)'", completionHandler: nil)
     }
 
-    // ---- quick capture: a small floating window from anywhere (Control-Option-N) ----
+    // Keep a single warm panel. A nonactivating panel leaves the previous app in front.
     func setupQuickWindow() {
-        quickWin = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 620, height: 96),
-                           styleMask: [.titled, .closable, .fullSizeContentView],
-                           backing: .buffered, defer: false)
-        quickWin.titleVisibility = .hidden
-        quickWin.titlebarAppearsTransparent = true
-        quickWin.isMovableByWindowBackground = true
-        quickWin.level = .floating
-        quickWin.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-        quickWin.contentView = quickBoard.web
+        quickWin = ComposerPanel(contentRect: NSRect(x: 0, y: 0, width: 660, height: 134),
+                                 styleMask: [.borderless, .nonactivatingPanel],
+                                 backing: .buffered, defer: false)
+        quickWin.isFloatingPanel = true
+        quickWin.hidesOnDeactivate = false
+        quickWin.isOpaque = false
+        quickWin.backgroundColor = .clear
+        quickWin.hasShadow = true
+        quickWin.level = .popUpMenu
+        quickWin.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient, .ignoresCycle]
+        let glass = NSVisualEffectView(frame: quickWin.contentView!.bounds)
+        glass.material = .popover
+        glass.appearance = NSAppearance(named: .darkAqua)
+        glass.blendingMode = .behindWindow
+        glass.state = .active
+        glass.wantsLayer = true
+        glass.layer?.cornerRadius = 23
+        glass.layer?.cornerCurve = .continuous
+        glass.layer?.masksToBounds = true
+        glass.layer?.borderWidth = 1
+        glass.layer?.borderColor = NSColor.white.withAlphaComponent(0.15).cgColor
+        quickWin.contentView = glass
+        quickBoard.web.frame = glass.bounds
+        quickBoard.web.autoresizingMask = [.width, .height]
+        glass.addSubview(quickBoard.web)
         quickBoard.onClose = { [weak self] in self?.quickWin.orderOut(nil) }
+        quickBoard.onHeight = { [weak self] height in
+            guard let panel = self?.quickWin else { return }
+            var frame = panel.frame
+            let top = frame.maxY
+            frame.size.height = min(298, max(134, height))
+            frame.origin.y = top - frame.height
+            panel.setFrame(frame, display: true)
+            panel.invalidateShadow()
+        }
+        quickBoard.onTask = { [weak self] slug in
+            guard let self = self else { return }
+            self.quickWin.orderOut(nil)
+            self.openRoute("/task/" + slug)
+            self.mainBoard.web.evaluateJavaScript("dispatchEvent(new Event('focus'))", completionHandler: nil)
+        }
+        quickBoard.load()
     }
 
     @objc func showQuick() {
-        if let s = NSScreen.main {
-            let f = s.visibleFrame
-            quickWin.setFrameOrigin(NSPoint(x: f.midX - 310, y: f.maxY - f.height * 0.28))
+        if quickWin.isVisible { quickWin.orderOut(nil); return }
+        let point = NSEvent.mouseLocation
+        if let screen = NSScreen.screens.first(where: { $0.frame.contains(point) }) ?? NSScreen.main {
+            let f = screen.visibleFrame
+            quickWin.setFrameOrigin(NSPoint(x: round(f.midX - quickWin.frame.width/2),
+                                            y: round(f.maxY - f.height*0.26 - quickWin.frame.height)))
         }
-        quickBoard.load()
-        NSApp.activate(ignoringOtherApps: true)
         quickWin.makeKeyAndOrderFront(nil)
+        quickWin.makeFirstResponder(quickBoard.web)
+        quickBoard.web.evaluateJavaScript("document.querySelector('#request')?.focus()", completionHandler: nil)
     }
 
     // ---- menu bar ----
@@ -269,8 +361,8 @@ final class App: NSObject, NSApplicationDelegate {
             m.addItem(it)
         }
         m.addItem(.separator())
-        let nt = NSMenuItem(title: "New Task…", action: #selector(showQuick), keyEquivalent: "n")
-        nt.keyEquivalentModifierMask = [.control, .option]
+        let nt = NSMenuItem(title: "New Task…", action: #selector(showQuick), keyEquivalent: " ")
+        nt.keyEquivalentModifierMask = [.option]
         nt.target = self
         m.addItem(nt)
         let open = NSMenuItem(title: "Open Focusflow", action: #selector(openMain), keyEquivalent: ""); open.target = self
@@ -373,7 +465,7 @@ final class App: NSObject, NSApplicationDelegate {
         s.state = s.state == .on ? .off : .on
         miniWin.level = s.state == .on ? .floating : .normal
     }
-    func applicationShouldTerminateAfterLastWindowClosed(_ app: NSApplication) -> Bool { true }
+    func applicationShouldTerminateAfterLastWindowClosed(_ app: NSApplication) -> Bool { false }
     func applicationShouldHandleReopen(_ app: NSApplication, hasVisibleWindows: Bool) -> Bool {
         if !hasVisibleWindows { main.makeKeyAndOrderFront(nil) }
         return true
@@ -386,17 +478,15 @@ final class Notices: NSObject, UNUserNotificationCenterDelegate {
     private var seen = Set<String>()
     private var primed = false
     private var held = 0
-    private let worthABanner: Set<String> = ["question", "review", "failed", "stalled"]
+    private let worthABanner: Set<String> = ["question", "failed", "stalled", "result"]
 
     func setup() {
         let c = UNUserNotificationCenter.current()
         c.delegate = self
         let reply = UNTextInputNotificationAction(identifier: "reply", title: "Reply", options: [], textInputButtonTitle: "Send", textInputPlaceholder: "Your answer…")
-        let approve = UNNotificationAction(identifier: "approve", title: "Approve", options: [])
         let open = UNNotificationAction(identifier: "open", title: "Open", options: [.foreground])
         c.setNotificationCategories([
             UNNotificationCategory(identifier: "question", actions: [reply, open], intentIdentifiers: [], options: []),
-            UNNotificationCategory(identifier: "review", actions: [approve, open], intentIdentifiers: [], options: []),
             UNNotificationCategory(identifier: "other", actions: [open], intentIdentifiers: [], options: []),
         ])
         c.requestAuthorization(options: [.alert, .sound]) { _, _ in }
@@ -429,9 +519,9 @@ final class Notices: NSObject, UNUserNotificationCenterDelegate {
         let c = UNMutableNotificationContent()
         c.title = (i.urgent ? "Urgent · " : "") + (kindLabel[i.kind] ?? "Focusflow")
         c.subtitle = i.name
-        c.body = i.kind == "review" ? "Claude says this is finished." : i.detail
+        c.body = i.detail
         c.sound = .default
-        c.categoryIdentifier = i.kind == "question" ? "question" : i.kind == "review" ? "review" : "other"
+        c.categoryIdentifier = i.kind == "question" ? "question" : "other"
         c.userInfo = ["slug": i.slug]
         UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: i.key + "|" + i.fp, content: c, trigger: nil))
     }
@@ -449,8 +539,6 @@ final class Notices: NSObject, UNUserNotificationCenterDelegate {
             if let text = (r as? UNTextInputNotificationResponse)?.userText.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty, !slug.isEmpty {
                 postJSON("/api/tasks/\(slug)/reply", ["text": text])
             }
-        case "approve":
-            if !slug.isEmpty { postJSON("/api/tasks/\(slug)/action", ["action": "approve"]) }
         default:
             DispatchQueue.main.async { self.app?.openRoute(slug.isEmpty ? "/home" : "/task/\(slug)") }
         }
@@ -458,7 +546,7 @@ final class Notices: NSObject, UNUserNotificationCenterDelegate {
     }
 }
 
-// ---- the global hotkey (Control-Option-N): Carbon hotkeys need no Accessibility permission ----
+// ---- the global hotkey (Option-Space): Carbon hotkeys need no Accessibility permission ----
 var quickHotKeyAction: (() -> Void)?
 var quickHotKeyRef: EventHotKeyRef?
 func registerQuickHotKey(_ action: @escaping () -> Void) {
@@ -469,7 +557,9 @@ func registerQuickHotKey(_ action: @escaping () -> Void) {
         return noErr
     }, 1, &spec, nil, nil)
     let id = EventHotKeyID(signature: OSType(0x46464C57), id: 1) // "FFLW"
-    RegisterEventHotKey(UInt32(kVK_ANSI_N), UInt32(controlKey | optionKey), id, GetApplicationEventTarget(), 0, &quickHotKeyRef)
+    if RegisterEventHotKey(UInt32(kVK_Space), UInt32(optionKey), id, GetApplicationEventTarget(), 0, &quickHotKeyRef) != noErr {
+        RegisterEventHotKey(UInt32(kVK_ANSI_N), UInt32(controlKey | optionKey), id, GetApplicationEventTarget(), 0, &quickHotKeyRef)
+    }
 }
 
 let app = NSApplication.shared
