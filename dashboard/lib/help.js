@@ -129,13 +129,13 @@ export function appFragments(content) {
 }
 
 export function helpCss() {
-  return fs.readFileSync(path.join(PUBLIC_DIR, 'help.css'), 'utf8');
+  return fs.readFileSync(path.join(PUBLIC_DIR, '..', 'lib', 'offline-help.css'), 'utf8');
 }
 
 const PAGE_CSS = `
 :root { --bg: #f6f5f2; --panel: #ffffff; --ink: #1f2328; --muted: #6a7078; --line: #e2e0da; --accent: #2f5d50; --accent-ink: #ffffff; --stale: #a4361f; }
 @media (prefers-color-scheme: dark) {
-  :root { --bg: #16181a; --panel: #1f2225; --ink: #e8e6e1; --muted: #9aa0a6; --line: #30343a; --accent: #7fb8a4; --accent-ink: #10201a; --stale: #f0907a; }
+  :root { --bg: #111113; --panel: #1c1c1f; --ink: #e8e6e1; --muted: #9aa0a6; --line: #30343a; --accent: #f2eee9; --accent-ink: #10201a; --stale: #f0907a; }
 }
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; }

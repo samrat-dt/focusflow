@@ -5,6 +5,7 @@ import { ensureInstance } from './lib/snapshotter.js';
 import { createApp } from './lib/server.js';
 
 const config = loadConfig();
+config.enforceReadiness=true;
 const t = config.tunables;
 
 // The cache is disposable: always rebuild from the event log at start.

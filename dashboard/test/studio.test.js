@@ -118,6 +118,7 @@ test('real HTTP handler serves workspace and protects changes', async () => {
   const app = createApp({
     config,
     store: openStore(),
+    readiness:{requireReady:async()=>{}},
     readWorkDir: () => config.focusRoot,
     readTasks: () => ({ tasks: [state({ slug: 'demo' })], live: new Set() }),
     focusRun: async (args) => {
@@ -149,10 +150,10 @@ test('real HTTP handler serves workspace and protects changes', async () => {
         },
       });
     });
-  assert.match((await get('/'))[1], /data-studio/);
+  assert.match((await get('/'))[1], /settings.js/);
   assert.match((await get('/studio/'))[1], /live.js/);
   for (const file of ['icons.js', 'studio.css', 'live.js', 'studio.js', 'favicon.svg'])
-    assert.equal((await get('/studio/' + file))[0], 200);
+    assert.equal((await get('/ui/' + file))[0], 200);
   assert.equal((await get('/api/studio', null, 'wrong'))[0], 401);
   assert.equal((await get('/api/studio', { op: 'done', slug: 'demo' }))[0], 200);
   assert.deepEqual(calls.at(-1), ['update', 'task', 'demo', '--status', 'done']);

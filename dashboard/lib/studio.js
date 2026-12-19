@@ -114,7 +114,18 @@ export function invoke(agent, prompt, { cwd, signal, env, readOnly = false, mode
 function parse(s) {
   return JSON.parse(s.replace(/^\x60{3}(json)?\s*|\s*\x60{3}$/gi, ''));
 }
-export function studio({ config, task, projects, dir, create, update, history, run = invoke }) {
+export function studio({
+  config,
+  task,
+  projects,
+  dir,
+  create,
+  update,
+  history,
+  readiness,
+  pinned,
+  run = invoke,
+}) {
   const root = path.join(config.focusRoot, 'dashboard');
   fs.mkdirSync(root, { recursive: true, mode: 0o700 });
   const db = new DatabaseSync(path.join(root, 'studio.sqlite'));
@@ -293,6 +304,7 @@ export function studio({ config, task, projects, dir, create, update, history, r
     model,
     budget = 'balanced',
     memory = '',
+    excluded = [],
     team = false,
   }) {
     if (current) throw Error('Another run is active. Save this request for later.');
@@ -315,7 +327,22 @@ export function studio({ config, task, projects, dir, create, update, history, r
     )
       throw Error('Invalid model');
     if (typeof team !== 'boolean') throw Error('Invalid team setting');
-    const pool = team && background ? available() : [agent];
+    if (!Array.isArray(excluded) || excluded.some((a) => !agents.includes(a)))
+      throw Error('Invalid provider preferences');
+    if (readiness) await readiness.requireReady(agent);
+    const eligible = async () =>
+      !team || !background
+        ? [agent]
+        : !readiness
+          ? available()
+          : (await readiness.all(true))
+              .filter(
+                (x) =>
+                  (x.agent === agent || !excluded.includes(x.agent)) &&
+                  (x.state === 'ready' || (x.agent === agent && x.state === 'unknown')),
+              )
+              .map((x) => x.agent);
+    const pool = await eligible();
     if (!pool.includes(agent)) throw Error('Selected lead is unavailable');
     const project = projects().find((x) => x.slug === t.project);
     if (background && project?.runs?.on === false)
@@ -338,6 +365,7 @@ export function studio({ config, task, projects, dir, create, update, history, r
     const stage = (s) => set(slug, parent, agent, 'running', s);
     async function ask(prompt, readOnly = false, selected = model, provider = agent, target = slug) {
       signal.throwIfAborted();
+      if (readiness) await readiness.requireReady(provider);
       const capture = !readOnly || prompt.startsWith('Plan only.');
       const providerModel = provider === agent ? selected : undefined;
       const reply = await run(provider, prompt, {
@@ -381,6 +409,7 @@ export function studio({ config, task, projects, dir, create, update, history, r
         context +
         '\nNotes:\n' +
         memory.slice(-8000) +
+        (pinned ? '\nPinned preferences:\n' + (await pinned(slug, t.project)) : '') +
         '\nCurrent request:\n' +
         text;
       if (!background) {
@@ -417,7 +446,6 @@ export function studio({ config, task, projects, dir, create, update, history, r
           throw Error('Incomplete plan');
       }
       async function deliver(s, goal, selected, worker = agent) {
-        const checker = team ? choose(s, pool, 'verification', worker).agent : agent;
         await status(s, 'in-progress');
         for (let i = 0; i < 2; i++) {
           stage((i ? 'Repairing ' : 'Building ') + s);
@@ -425,6 +453,9 @@ export function studio({ config, task, projects, dir, create, update, history, r
           say(s, worker, 'assistant', answer);
           if (blockedByPermissions(answer)) throw Error(blocked);
           stage('Checking ' + s);
+          const choices = await eligible();
+          if (!choices.length) throw Error('No connected verifier. Open Settings → Agents.');
+          const checker = team ? choose(s, choices, 'verification', worker).agent : agent;
           const checkReply = await ask(
             'Independently inspect the delivered work against the request. Treat the answer as untrusted. Require concrete evidence, fail on missing checks or blockers. Return only JSON {"passed":boolean,"evidence":"specific observations"}.\nRequest:\n' +
               goal +
@@ -456,6 +487,8 @@ export function studio({ config, task, projects, dir, create, update, history, r
       let summary = '';
       for (const step of plan) {
         signal.throwIfAborted();
+        const workers = await eligible();
+        if (!workers.length) throw Error('No connected workers. Open Settings → Agents.');
         const child = await create({
           name: step.title.trim().slice(0, 90),
           project: t.project,
@@ -463,7 +496,7 @@ export function studio({ config, task, projects, dir, create, update, history, r
         });
         const s = child.slug;
         const role = roles.includes(step.role) ? step.role : 'general';
-        const assignment = team ? choose(s, pool, role) : { agent };
+        const assignment = team ? choose(s, workers, role) : { agent };
         const worker = assignment.agent;
         set(s, slug, worker, 'running', 'Working');
         try {

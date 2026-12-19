@@ -1,23 +1,6 @@
-# Focusflow app
+# FocusFlow for Mac
 
-The Focusflow app (served here, and wrapped by `Focusflow.app`): a calm, light workspace for handing work to Claude
-and staying in charge of it. Everything it changes goes through the `focusflow` CLI.
-
-- **Home** ranks everything that needs you (questions, reviews, stopped or stuck runs, overdue and waiting items),
-  says why each is there, and lets you reply, approve or snooze in place.
-- **Tasks** as a board or a list (group, filter, drag between stages, bulk actions); a **task page** with editable
-  properties, a live run panel, and tabs for Conversation, Memory, Brief and Notes.
-- **Projects** with progress, a page per project, and each project's **assistant**.
-- **Inbox** (two panes), **Memory**, **Archive**, **Settings**, and **About & Help** (product story, docs,
-  troubleshooting). ⌘K searches and runs anything.
-- **Background runs**: messaging a task that is not open in a terminal starts `focusflow do --auto`, which resumes
-  its session; the run is tracked, can be stopped, and is flagged when it goes quiet or fails.
-
-The front end is dependency-free ES modules in `public/ui/` (design tokens and components in `public/ui/css/app.css`,
-Inter bundled in `public/ui/fonts/`).
-
-Check the real journeys end to end (headless Chrome, a throwaway sandbox, a fake `claude`): `npm run e2e`
-(or `make e2e` from the repo root).
+The [workspace](STUDIO.md) brings Claude Code, Codex and Grok CLI into one composer. Manage connections, projects and advanced preferences inside Settings. The local dashboard stores run records in studio.sqlite.
 
 ## How it works
 
@@ -86,30 +69,6 @@ cd <project folder> && npm start
 
 Easier: open "Focusflow.app" (in your Applications folder). It starts Focusflow if it is not running and opens it with its key. If macOS says it cannot verify the app, right-click it, choose Open, then choose Open again.
 <!-- help:end -->
-
-## Needs you, runs and undo
-
-- **Needs you** is the landing tab: work in review, unanswered agent questions (urgent first), failed runs, overdue and waiting items, each one click from acting. `GET /api/needs-you`; the same count is the Dock badge of Focusflow.app.
-- **Headless runs** show what they are doing (latest step read from the session transcript), elapsed time, a log tail and a **Cancel run** button (`GET /api/tasks/<slug>/run`). A banner is sent when a run finishes or stops unexpectedly.
-- **Approve, archive a project and Pause all** wait six seconds behind an **Undo** toast before anything is sent (and are sent at once if the page closes).
-- **Since you were away**: on open after 10+ minutes, a banner summarises reviews, replies, failed runs and approvals (`GET /api/since?ts=`).
-- Quick-add (`title #project !high`) puts a task straight into Next; the board can be filtered and cards dragged between lanes; the Inbox is two panes with inline reply. Press `?` for the legend.
-
-## Task chat and inbox
-
-Open a task's drawer to see its thread and send a message. Replies are whatever the task's agent posts to your
-focusflow queue (`focusflow message user …`).
-
-- **Send is headless** when nothing is running: a fresh unattended run, or a continuation of the existing claude session
-  (`claude --resume <id> -p …`). The first-ever headless send for a task asks you to confirm. If a terminal session is
-  already open for the task, Send goes to that session's inbox instead, so two runs never share a session. "Queue only"
-  leaves the message for the next Resume.
-- **Sent → delivered → replied.** A queued message shows *sent* until the task's session has actually seen it
-  (focusflow stamps `delivered_at` when a hook or an inbox listing surfaces it), then *delivered*.
-- **Notifications:** an unread badge, the tab title, an optional sound, and a macOS banner via `osascript`.
-- **Never consume your queue.** The dashboard only reads it. Anything else that pops the user queue makes messages
-  arrive already read, so they will not notify.
-- On the very first run the existing queue is imported as already read.
 
 ## Tunables (`~/.focusflow/dashboard/instance.json`)
 

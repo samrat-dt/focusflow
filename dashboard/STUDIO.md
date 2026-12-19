@@ -1,8 +1,8 @@
 # FocusFlow workspace
 
-Open the Mac app or use the dashboard link from npm run url. Option–Space toggles the floating composer. If that shortcut is already registered, use Control–Option–N. Return starts a task, Shift–Return adds a line and Escape dismisses the panel. Command–Enter sends a message, Command–Shift–Enter runs in the background. Save for later creates a task without starting a provider. Recent chats start collapsed. Use Command–K to jump to a task. Settings links to the advanced dashboard.
+Open the Mac app or use the dashboard link from npm run url. Option–Space toggles the floating composer. If that shortcut is already registered, use Control–Option–N. Return starts a task, Shift–Return adds a line and Escape dismisses the panel. Command–Enter sends a message, Command–Shift–Enter runs in the background. Save for later creates a task without starting a provider. Recent chats start collapsed. Use Command–K to jump to a task. All preferences, including Advanced, open inside this workspace.
 
-The workspace shares the renderer in prototype with the offline design preview. Only live.html loads the authenticated client. A deployment needs both the public and prototype directories. Build the Go CLI and Mac app together, then restart the local dashboard. The earlier dashboard remains at /?classic.
+Deploy public/ui with the dashboard server. Build the Go CLI and Mac app together, then restart the dashboard. Settings → Agents checks installation and sign-in. Use Check again after signing in through the provider. Unverified providers require explicit selection and are excluded from automatic delegation. Scheduled runs wait for confirmed Claude access.
 
 ## What runs
 

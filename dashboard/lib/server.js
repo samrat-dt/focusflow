@@ -27,19 +27,12 @@ import { SLUG } from './slug.js';
 import { createPoller, buildInbox, buildThread } from './inbox.js';
 import { checkText, queueBody, headlessBody, parseFocusId } from './send.js';
 import { createNotifier } from './notifier.js';
-import { helpContent, appFragments } from './help.js';
+import {agentService} from './agents.js';
 
 const PUBLIC_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
 const STATIC = {
-  '/studio/': ['../prototype/live.html','text/html; charset=utf-8'],
-  '/studio/live.js': ['../prototype/live.js','text/javascript'],
-  '/studio/studio.js': ['../prototype/studio.js','text/javascript'],
-  '/studio/icons.js': ['../prototype/icons.js','text/javascript'],
-  '/studio/studio.css': ['../prototype/studio.css','text/css'],
-  '/studio/favicon.svg': ['../prototype/favicon.svg','image/svg+xml'],
+  '/studio/': ['ui/index.html','text/html; charset=utf-8'],
   '/': ['ui/index.html', 'text/html; charset=utf-8'],
-  '/help.js': ['help.js', 'text/javascript; charset=utf-8'],
-  '/help.css': ['help.css', 'text/css; charset=utf-8'],
 };
 const PRIORITIES = ['high', 'medium', 'low'];
 const MAX_BODY = 64 * 1024;
@@ -120,7 +113,7 @@ function readJson(req, max = MAX_BODY) {
 }
 
 export function createApp({
-  config, store, readTasks, malformed = 0, now = () => new Date(), notifier: injectedNotifier = null,
+  readiness, config, store, readTasks, malformed = 0, now = () => new Date(), notifier: injectedNotifier = null,
   focusRun = (args, { env, timeoutMs }) => runFocus(args, { focusBin: config.focusBin, env, timeoutMs }),
   pickFolder = opts => runPickFolder(opts),
   readProjects = () => readFocusProjects({ focusRoot: config.focusRoot, dbName: config.focusDbName }),
@@ -382,6 +375,7 @@ export function createApp({
   };
 
   const previews=previewCache();
+  const agents=readiness||agentService(config);
   let engine;
   const runFocusCmd = (args, timeoutMs) =>
     focusRun(args, { env: focusEnv({ focusBin: config.focusBin, terminalApp: config.terminalApp }), timeoutMs });
@@ -416,6 +410,7 @@ export function createApp({
     const t = store.getTask(slug);
     if (!t) throw new HttpError(404, 'no such task');
     if (t.archived) throw new HttpError(409, 'archived tasks cannot be opened');
+    if(config.enforceReadiness && t.status!=='done' && !status.live.has(slug))await agents.requireReady(harness||t.harness||'claude');
     const acted = noteActed(slug, ['question', 'stalled', 'failed', 'review']);
     const action = t.status === 'done' ? 'reopen' : status.live.has(slug) ? 'focus' : t.status === 'backlog' ? 'start' : 'resume';
     let result;
@@ -460,6 +455,7 @@ export function createApp({
     if (t.status === 'done') throw new HttpError(409, 'done tasks cannot receive messages');
     if (body.mode === 'codex') {
       if (t.harness !== 'codex') throw new HttpError(409, 'This task has changed agents. Reload before sending.');
+      if(config.enforceReadiness)await agents.requireReady('codex');
       let r;
       try { r = await runFocusCmd(['do', slug, '--queue', '--with', c.text], 30000); }
       catch (err) { throw new HttpError(502, err.message); }
@@ -489,6 +485,7 @@ export function createApp({
     }
     let error = null;
     try {
+      if(config.enforceReadiness)await agents.requireReady('claude');
       await runFocusCmd(['do', slug, '--auto', '--with', headlessBody(c.text)], FOCUSFLOW_DO_TIMEOUT_MS);
     } catch (err) {
       error = err.message;
@@ -695,15 +692,6 @@ export function createApp({
     return result;
   }
 
-  // The recovery steps travel inside the page, so the app can still show them after the server stops
-  // answering. They hold this machine's project folder and port, never the token (the page needs none).
-  function withHelpData(html, port) {
-    const data = { html: appFragments(helpContent({ projectDir: DEFAULT_PROJECT_DIR, port })) };
-    const json = JSON.stringify(data).replace(/</g, '\\u003c');
-    return html.replace('<script type="application/json" id="help-data"></script>', () => `<script type="application/json" id="help-data">${json}</script>`);
-  }
-
-
   // ---- stages, pause, approve ----
   const TASK_ACTIONS = {
     pause: { from: ['backlog', 'next', 'in-progress', 'review'], args: slug => ['pause', slug] },
@@ -793,6 +781,7 @@ export function createApp({
         return { ok: true, action: a, agent: await ensureAgent(slug) };
       }
       case 'schedule':
+        if(config.enforceReadiness)await agents.requireReady('claude');
         if (!everyOk(body.every ?? '1d')) throw new HttpError(400, 'every must look like 12h, 1d or 1w');
         args = ['project', 'schedule', slug, '--every', body.every ?? '1d'];
         break;
@@ -950,8 +939,6 @@ export function createApp({
       if (!entry) return fail(res, 404, 'not found');
       if (req.method !== 'GET') return fail(res, 405, 'method not allowed', { allow: 'GET' });
       let body = readText(path.join(PUBLIC_DIR, entry[0]));
-      if (pathname === '/studio/studio.css' && body) body = body.replace('../public/ui/fonts/', '/ui/fonts/');
-      if (body !== null && pathname === '/') body = withHelpData(body, port).replace('<html ', '<html data-studio ');
       return body === null ? fail(res, 404, 'not found') : send(res, 200, body, entry[1]);
     }
 
@@ -963,6 +950,39 @@ export function createApp({
       return false;
     };
 
+    if(pathname==='/api/scheduler'){
+      if(req.method==='GET')return json(res,200,{status:(await runFocusCmd(['owner','scheduler','status'],10000)).stdout.trim()});
+      if(!need('POST'))return;
+      const {action}=await readJson(req);
+      if(!['install','uninstall'].includes(action))return fail(res,400,'Unknown scheduler action');
+      if(action==='install')await agents.requireReady('claude');
+      const r=await serial(()=>runFocusCmd(['owner','scheduler',action],30000));
+      return json(res,200,{output:r.stdout});
+    }
+    if(pathname==='/api/login-items'){
+      if(!need('POST'))return;
+      await readJson(req);
+      await new Promise((resolve,reject)=>{
+        const c=spawn('/usr/bin/open',['x-apple.systempreferences:com.apple.LoginItems-Settings.extension']);
+        c.on('error',reject);c.on('close',code=>code?reject(Error('Open Login Items in System Settings.')):resolve());
+      });
+      return json(res,200,{ok:true});
+    }
+    if(pathname==='/api/agents'){
+      if(req.method==='GET')return json(res,200,{agents:await agents.all(req.url.includes('fresh=1'))});
+      if(!need('POST'))return;
+      const body=await readJson(req);
+      try{
+        await agents.connect(body.agent,body.action);
+        return json(res,200,{ok:true});
+      }catch(e){return fail(res,400,'Could not open the provider. Check terminal permissions or run its sign-in command manually.')}
+    }
+    if(pathname==='/api/backup'){
+      if(!need('POST'))return;
+      await readJson(req);
+      await serial(()=>runFocusCmd(['backup'],120000));
+      return json(res,200,{ok:true});
+    }
     if (pathname === '/api/studio/attachment') {
       if (!need('POST')) return;
       const { name, content } = await readJson(req, 12 * 1024 * 1024);
@@ -989,6 +1009,11 @@ export function createApp({
           refresh();
         });
       engine ??= studio({
+        readiness:agents,
+        pinned:async(slug,project)=>{
+          const r=await runFocusCmd(['memories','--all','--json'],10000);
+          return (JSON.parse(r.stdout)||[]).filter(m=>m.pinned&&m.status==='active'&&(m.scope==='global'||(m.scope==='project'&&project&&m.project===project)||(m.scope==='task'&&m.task===slug))).map(m=>m.body).join('\n').slice(0,6000);
+        },
         config,
         task: (slug) => {
           const t = store.getTask(slug);
@@ -1050,6 +1075,7 @@ export function createApp({
           if (native)
             args.push('--harness', native.agent, '--native-id', native.sid, '--native-dir', native.cwd);
           try {
+            if(!status.live.has(slug))await agents.requireReady(native?.agent||task.harness||'claude');
             const result = await runFocusCmd(args, 30000);
             refresh();
             return json(res, 200, { output: result.stdout.trim() });

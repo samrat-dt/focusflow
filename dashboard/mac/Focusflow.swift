@@ -1,4 +1,4 @@
-// Focusflow: a native window around the focusflow dashboard, plus an always-on-top mini board.
+// FocusFlow main workspace and quick composer.
 // Built by bin/make-app.py (swiftc). The dashboard itself is the local web app; this only hosts it,
 // makes sure its server (the launchd job local.focusflow.dashboard) is running, and adds the floating window.
 import Cocoa
@@ -111,15 +111,13 @@ func ensureServer(_ port: Int) -> Bool {
 
 final class Board: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
     let web: WKWebView
-    let mini: Bool
     let route: String
     var retry: Timer?
     var onClose: (() -> Void)?
     var onTask: ((String) -> Void)?
     var onHeight: ((CGFloat) -> Void)?
 
-    init(mini: Bool, route: String = "%2Fhome") {
-        self.mini = mini
+    init(route: String = "%2Fhome") {
         self.route = route
         let cfg = WKWebViewConfiguration()
         cfg.websiteDataStore = WKWebsiteDataStore.default()
@@ -141,7 +139,7 @@ final class Board: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
             if let height = data["height"] as? NSNumber { onHeight?(CGFloat(height.doubleValue)) }
         }
         if (message.body as? String) == "close" { onClose?() }
-        guard web.url?.path == "/studio" || web.url?.path == "/studio/" else { return }
+        guard web.url?.path == "/" || web.url?.path == "/studio" || web.url?.path == "/studio/" else { return }
         if (message.body as? String) == "files", let panel = web.window {
             let picker = NSOpenPanel()
             picker.allowsMultipleSelection = true
@@ -181,8 +179,9 @@ final class Board: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
 
     func url() -> URL {
         let port = readPort()
-        let frag = "token=\(readToken())&route=\(route)" + (mini ? "&mini=1" : "")
-        return URL(string: "http://127.0.0.1:\(port)/#\(frag)")!
+        let frag = "token=\(readToken())&route=\(route)"
+        let query = route == "%2Fquick" ? "?quick" : ""
+        return URL(string: "http://127.0.0.1:\(port)/\(query)#\(frag)")!
     }
 
     func load() {
@@ -215,10 +214,9 @@ final class ComposerPanel: NSPanel {
 
 final class App: NSObject, NSApplicationDelegate {
     var main: NSWindow!
-    var miniWin: NSPanel!
-    let mainBoard = Board(mini: false)
-    let miniBoard = Board(mini: true)
-    let quickBoard = Board(mini: false, route: "%2Fquick")
+
+    let mainBoard = Board()
+    let quickBoard = Board(route: "%2Fquick")
     var quickWin: NSPanel!
     var statusItem: NSStatusItem!
     let notices = Notices()
@@ -235,20 +233,6 @@ final class App: NSObject, NSApplicationDelegate {
         main.makeKeyAndOrderFront(nil)
         mainBoard.load()
 
-        miniWin = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 360, height: 520),
-                          styleMask: [.titled, .closable, .resizable, .utilityWindow, .nonactivatingPanel],
-                          backing: .buffered, defer: false)
-        miniWin.title = "Focusflow — board"
-        miniWin.level = .floating
-        miniWin.isFloatingPanel = true
-        miniWin.hidesOnDeactivate = false
-        miniWin.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-        miniWin.contentView = miniBoard.web
-        miniWin.setFrameAutosaveName("FocusflowMini")
-        if !miniWin.setFrameUsingName("FocusflowMini") {
-            if let s = NSScreen.main { miniWin.setFrameOrigin(NSPoint(x: s.visibleFrame.maxX - 380, y: s.visibleFrame.maxY - 540)) }
-        }
-        miniBoard.load()
 
         buildMenu()
         setupQuickWindow()
@@ -378,7 +362,7 @@ final class App: NSObject, NSApplicationDelegate {
     // A long-running window should recover if the server was restarted under it.
     func keepAlive() {
         DispatchQueue.global().async {
-            if !serverUp(readPort()) { _ = ensureServer(readPort()); DispatchQueue.main.async { self.mainBoard.load(); self.miniBoard.load() } }
+            if !serverUp(readPort()) { _ = ensureServer(readPort()); DispatchQueue.main.async { self.mainBoard.load(); self.quickBoard.load() } }
         }
     }
 
@@ -424,9 +408,6 @@ final class App: NSObject, NSApplicationDelegate {
 
         let view = menu("View")
         add(view, "Reload", #selector(reloadAll), "r", target: self)
-        add(view, "Show Mini Window", #selector(toggleMini), "m", [.command, .shift], target: self)
-        let pin = NSMenuItem(title: "Keep Mini Window on Top", action: #selector(togglePin(_:)), keyEquivalent: ""); pin.target = self; pin.state = .on
-        view.addItem(pin)
 
         let goMenu = menu("Go")
         for (i, name) in ["Home", "Inbox", "Tasks", "Projects", "Memory"].enumerated() {
@@ -459,12 +440,7 @@ final class App: NSObject, NSApplicationDelegate {
     @objc func newProject() { main.makeKeyAndOrderFront(nil); mainBoard.web.evaluateJavaScript("dispatchEvent(new CustomEvent('ff:new-project'))", completionHandler: nil) }
     @objc func search() { main.makeKeyAndOrderFront(nil); mainBoard.web.evaluateJavaScript("dispatchEvent(new CustomEvent('ff:search'))", completionHandler: nil) }
 
-    @objc func reloadAll() { mainBoard.load(); miniBoard.load() }
-    @objc func toggleMini() { if miniWin.isVisible { miniWin.orderOut(nil) } else { miniWin.orderFrontRegardless() } }
-    @objc func togglePin(_ s: NSMenuItem) {
-        s.state = s.state == .on ? .off : .on
-        miniWin.level = s.state == .on ? .floating : .normal
-    }
+    @objc func reloadAll() { mainBoard.load(); quickBoard.load() }
     func applicationShouldTerminateAfterLastWindowClosed(_ app: NSApplication) -> Bool { false }
     func applicationShouldHandleReopen(_ app: NSApplication, hasVisibleWindows: Bool) -> Bool {
         if !hasVisibleWindows { main.makeKeyAndOrderFront(nil) }
@@ -472,7 +448,7 @@ final class App: NSObject, NSApplicationDelegate {
     }
 }
 
-// ---- notifications: native, clickable, with Reply and Approve ----
+// ---- notifications: native, clickable, with Reply ----
 final class Notices: NSObject, UNUserNotificationCenterDelegate {
     weak var app: App?
     private var seen = Set<String>()

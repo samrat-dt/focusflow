@@ -31,7 +31,10 @@ func openConcurrentDB(path string) (*sql.DB, error) {
 // cmdDo flips a task to in-progress, bootstraps a Claude session if
 // needed (race-free via atomic UPDATE ... WHERE session_id IS ?), and
 // spawns an iTerm tab to resume it. See spec §6 for the full protocol.
-func cmdDo(args []string) int {
+func cmdDo(args []string) int { return doTask(args, false) }
+
+// Scheduled checks retain the CLI's normal permissions.
+func doTask(args []string, scheduled bool) int {
 	if len(args) == 0 || looksLikeFlag(args[0]) {
 		fmt.Fprintln(os.Stderr, "error: do requires a task ref")
 		return 2
@@ -65,7 +68,7 @@ func cmdDo(args []string) int {
 		fmt.Fprintln(os.Stderr, "error: --auto and --here are mutually exclusive")
 		return 2
 	}
-	if *auto {
+	if *auto && !scheduled {
 		*dangerSkip = true
 	}
 	var withText string

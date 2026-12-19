@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -537,7 +538,31 @@ func quietly(fn func() int) int {
 }
 
 // tickOwner spawns one tick task for o and starts it (headless when auto).
+// Scheduled jobs cannot interactively authenticate. Check before creating a tick.
+var ownerReady = func() error {
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "claude", "auth", "status", "--json")
+	out, err := cmd.Output()
+	if errors.Is(err, exec.ErrNotFound) {
+		return fmt.Errorf("Claude Code is missing. Open Settings → Agents to install it")
+	}
+	var status struct {
+		LoggedIn *bool `json:"loggedIn"`
+	}
+	if json.Unmarshal(out, &status) == nil && status.LoggedIn != nil && !*status.LoggedIn {
+		return fmt.Errorf("Claude Code is signed out. Open Settings → Agents to reconnect")
+	}
+	if err != nil || status.LoggedIn == nil {
+		return fmt.Errorf("Claude Code authentication could not be verified. Check Settings → Agents")
+	}
+	return nil
+}
+
 func tickOwner(db *sql.DB, o *store.Owner, auto bool) error {
+	if err := ownerReady(); err != nil {
+		return err
+	}
 	every, err := parseEvery(o.Every)
 	if err != nil {
 		return err
@@ -569,7 +594,7 @@ func tickOwner(db *sql.DB, o *store.Owner, auto bool) error {
 	if auto {
 		doArgs = append(doArgs, "--auto")
 	}
-	if rc := cmdDo(doArgs); rc != 0 {
+	if rc := doTask(doArgs, true); rc != 0 {
 		db.Exec(`UPDATE owners SET last_tick_status = 'failed' WHERE slug = ?`, o.Slug)
 		return fmt.Errorf("could not start the tick session (rc=%d)", rc)
 	}

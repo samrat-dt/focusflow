@@ -49,6 +49,9 @@ func TestParseWhen(t *testing.T) {
 }
 
 func newOwner(t *testing.T, slug, every string) string {
+	prev := ownerReady
+	ownerReady = func() error { return nil }
+	t.Cleanup(func() { ownerReady = prev })
 	t.Helper()
 	wd := t.TempDir()
 	if rc := cmdAdd([]string{"owner", "Inbox Zero", "--slug", slug, "--work-dir", wd, "--every", every}); rc != 0 {
@@ -311,5 +314,19 @@ func TestOwnerSchedulerInstallUninstallUsesLaunchctl(t *testing.T) {
 	}
 	if ownerScheduler([]string{"bogus"}) != 2 {
 		t.Error("unknown scheduler subcommand must be a usage error")
+	}
+}
+
+func TestMissingAgentLeavesScheduleAndTasksUntouched(t *testing.T) {
+	setupRoot(t)
+	newOwner(t, "offline", "1d")
+	ownerReady = func() error { return os.ErrPermission }
+	db := openTestDB(t)
+	if cmdOwner([]string{"tick", "offline", "--auto"}) == 0 {
+		t.Fatal("expected unavailable agent")
+	}
+	var count int
+	if err := db.QueryRow("SELECT count(*) FROM tasks WHERE slug LIKE 'offline-tick-%'").Scan(&count); err != nil || count != 0 {
+		t.Fatal(count, err)
 	}
 }

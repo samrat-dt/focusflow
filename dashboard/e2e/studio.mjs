@@ -19,6 +19,12 @@ for (const a of ['codex', 'claude', 'grok'])
   fs.writeFileSync(
     root + '/' + a,
     `#!/bin/sh
+case "$1" in
+--version) echo 1.2.3; exit ;;
+auth) echo '{"loggedIn":true}'; exit ;;
+login) echo 'Logged in using ChatGPT'; exit ;;
+usage) echo '{"authenticated":true}'; exit ;;
+esac
 if [ "$1" = --permission-mode ]; then
   while [ "$#" -gt 0 ]; do
     if [ "$1" = --prompt-file ]; then input=$(/bin/cat "$2"); break; fi

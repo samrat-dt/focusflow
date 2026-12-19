@@ -1,6 +1,4 @@
 'use strict';
-const connected = typeof studioApi !== 'undefined';
-if (!connected && location.pathname === '/studio/') throw Error('Workspace connection script missing');
 const $ = (s) => document.querySelector(s);
 const esc = (v) =>
   String(v ?? '').replace(
@@ -28,81 +26,12 @@ const links = [
   ['tasks', 'Tasks'],
   ['folder', 'Projects'],
 ];
-const key =
-  connected && studioApi.quick
-    ? 'focusflow.quick.v1'
-    : connected
-      ? 'focusflow.studio.v1'
-      : 'focusflow.design-preview.v1';
-function seed() {
-  const projects = ['Forma', 'Fieldwork', 'Personal'];
-  const rows = [
-    [
-      'Redesign the command bar',
-      0,
-      'progress',
-      1,
-      'Keep search, shortcuts and recent files in one keyboard-first surface.',
-    ],
-    ['Map the onboarding flow', 1, 'progress', 0, 'Outline the first three steps for a new workspace.'],
-    [
-      'Refine the type scale',
-      0,
-      'progress',
-      2,
-      'Check headings, body copy and captions on smaller screens.',
-    ],
-    ['Draft the release notes', 0, 'next', 0, 'Summarize the new shortcuts and search experience.'],
-    ['Organize research interviews', 1, 'next', 1, 'Group research notes by recurring friction.'],
-    ['Update portfolio index', 2, 'next', 2, 'Select six projects for the new index.'],
-    ['Audit mobile spacing', 0, 'paused', 1, 'Check the smallest supported screen.'],
-    ['Explore offline search', 1, 'backlog', 0, 'Assess the size of the local index.'],
-    ['Export logo variants', 0, 'done', 2, 'Prepare light and dark SVGs.'],
-  ];
-  const tasks = rows.map(([title, project, status, agent, brief], id) => ({
-    id,
-    title,
-    project,
-    status,
-    agent,
-    brief,
-    notes: '',
-    draft: '',
-    at: Date.now() - [8, 22, 56, 120, 240, 380, 800, 1230, 1580][id] * 60000,
-    chat: [],
-  }));
-  tasks[0].chat = [
-    [
-      'You',
-      'The command bar feels crowded. What could we remove without slowing down frequent actions?',
-      0,
-    ],
-    [
-      'Claude Code',
-      'I’d start with a single search field and the three most recent commands. Show shortcuts on the right and keep secondary actions out of the default view.',
-      0,
-    ],
-    ['You', 'Keep the shortcut hints. Can the results update without losing keyboard selection?', 1],
-    [
-      'Codex',
-      'Yes. Track the selected command by its ID as the results change. If it disappears, select the first match.\n\nShould the last query survive when you close the command bar?',
-      1,
-    ],
-  ];
-  tasks[1].chat = [
-    ['Claude Code', 'Should we ask people to name their workspace before they invite teammates?', 0],
-  ];
-  tasks[2].project = -1;
-  tasks[5].project = -1;
-  tasks[0].unread = tasks[1].unread = true;
-  return { tasks, projects, pin: 0, collapsed: false };
-}
+const key = studioApi.quick ? 'focusflow.quick.v1' : 'focusflow.studio.v1';
 let data;
 try {
   data = JSON.parse(localStorage.getItem(key));
 } catch {}
-if (connected) data = { ...data, tasks: [], projects: [] };
-else data ??= seed();
+data = { ...data, tasks: [], projects: [] };
 const mobile = matchMedia('(max-width:820px)');
 let drawer = false,
   focus = false,
@@ -115,13 +44,13 @@ const dialog = $('dialog'),
 const streams = new Map();
 const save = () => {
   try {
-    localStorage.setItem(key, JSON.stringify(connected ? studioApi.preferences() : data));
+    localStorage.setItem(key, JSON.stringify(studioApi.preferences()));
   } catch {
     document.title = 'Focusflow — Session only';
   }
 };
 const get = (id) => data.tasks.find((t) => t.id === Number(id));
-const route = () => (connected ? studioApi.route() : location.hash.slice(1) || 'workspace');
+const route = () => studioApi.route();
 const active = () => (route().startsWith('task/') ? get(route().split('/')[1]) : null);
 const project = (t) => data.projects[t.project] || 'No project';
 const ago = (t) => {
@@ -134,7 +63,8 @@ const ago = (t) => {
         ? Math.floor(m / 60) + 'h ago'
         : Math.floor(m / 1440) + 'd ago';
 };
-const openTasks = () => data.tasks.filter((t) => t.status !== 'done').sort((a, b) => b.at - a.at);
+const openTasks = () =>
+  data.tasks.filter((t) => !t.archived && t.status !== 'done').sort((a, b) => b.at - a.at);
 
 function note(text, revert) {
   clearTimeout(timer);
@@ -183,7 +113,7 @@ function renderTopBar(t) {
   const r = route(),
     label =
       links.find(([id]) => id === r)?.[1] ||
-      (r === 'archive' ? 'Completed tasks' : data.projects[Number(r.split('/')[1])]);
+      (r === 'archive' ? 'Archive' : data.projects[Number(r.split('/')[1])]);
   return (
     '<header class="bar">' +
     (!focus ? icon('collapse', 'panel', 'Toggle sidebar') : '') +
@@ -194,7 +124,7 @@ function renderTopBar(t) {
     '</span></div><div class="grow"></div>' +
     (t
       ? '<div class="controls">' +
-        (connected && (t.job || t.live || t.hasSession)
+        (t.job || t.live || t.hasSession
           ? icon(
               (streams.has(t.id) ? 'handoff:' : 'terminal:') + t.id,
               'terminal',
@@ -213,9 +143,7 @@ function renderTopBar(t) {
         icon('focus', 'focus', focus ? 'Exit focus mode (F)' : 'Focus mode (F)', focus ? 'red' : '') +
         '</div>'
       : r === 'workspace'
-        ? connected
-          ? ''
-          : '<span class="sim-label">Preview · Simulated agents</span>'
+        ? ''
         : button(
             r === 'folder' ? 'newProject' : 'new',
             glyph('plus') + (r === 'folder' ? 'New project' : 'New task'),
@@ -270,7 +198,7 @@ const heading = (label, extra = '') =>
 const empty = (text) => '<p class="empty">' + esc(text) + '</p>';
 let scope = 'all';
 function launchDraft() {
-  return (data.launch ??= { text: '', agent: 1, project: -1 });
+  return (data.launch ??= { text: '', agent: data.defaultAgent ?? 1, project: -1 });
 }
 function launchControls() {
   const d = launchDraft();
@@ -279,17 +207,18 @@ function launchControls() {
    <div class="launch-tools">
     <label class="picker">${glyph('terminal')}<select aria-label="Agent" id="launchAgent">${agents.map((a, i) => option(i, a, d.agent)).join('')}</select>${glyph('chevronDown')}</label>
     <label class="picker">${glyph('folder')}<select aria-label="Project" id="launchProject">${projectOptions(d.project)}</select>${glyph('chevronDown')}</label>
-    ${connected ? studioApi.tools() : ''}
+    ${studioApi.tools()}
     <span class="grow"></span>
     <button type="submit"  class="background-action" value="background" title="Run in background (⌘ Shift Enter)" ${d.text.trim() ? '' : 'disabled'}>${glyph('bolt')} Background</button>
     <button type="submit" class="launch-submit" value="interactive" title="Start with me (⌘ Enter)" ${d.text.trim() ? '' : 'disabled'}>Start ${glyph('arrow')}</button>
    </div>
  </form>
- <div class="launch-below">${connected ? studioApi.extras() : ''}${button('library', glyph('book') + 'Prompts', 'small muted')}<span class="grow"></span>${button('saveLater', glyph('clock') + 'Save for later', 'small muted')}</div>`;
+ <div class="launch-below">${studioApi.extras()}${button('library', glyph('book') + 'Prompts', 'small muted')}<span class="grow"></span>${button('saveLater', glyph('clock') + 'Save for later', 'small muted')}</div>`;
 }
 let recentOpen = false;
 function recentRows() {
-  const chats = (connected ? [...data.tasks] : openTasks())
+  const chats = data.tasks
+    .filter((t) => !t.archived)
     .sort(
       (a, b) =>
         Number(streams.has(b.id)) - Number(streams.has(a.id)) ||
@@ -330,44 +259,7 @@ function launch(forceBackground = false, saveLater = false) {
     $('#request')?.focus();
     return;
   }
-  if (connected) return studioApi.launch(text, forceBackground, saveLater);
-  const bg = forceBackground;
-  const title = text.split('\n')[0].replace(/\s+/g, ' ');
-  const t = {
-    id: data.tasks.length,
-    title: title.length > 80 ? title.slice(0, 79) + '…' : title,
-    brief: text,
-    agent: d.agent,
-    project: d.project,
-    status: saveLater ? 'saved' : 'progress',
-    notes: '',
-    draft: '',
-    chat: saveLater ? [] : [['You', text, d.agent]],
-    at: Date.now(),
-    background: bg,
-  };
-  data.tasks.push(t);
-  // Don't silently send the next request to a previous project or background agent.
-  data.launch = { text: '', agent: t.agent, project: -1 };
-  scope = 'all';
-  save();
-  if (saveLater) {
-    draw();
-    note('Saved for later');
-    $('#request')?.focus();
-    return;
-  }
-  previewReply(
-    t,
-    bg
-      ? 'This sample background run has finished. Your original request and project choice are saved in this task. No real work was executed.'
-      : 'I have the task brief. What would a successful first pass look like?',
-  );
-  if (bg) {
-    draw();
-    $('#request')?.focus();
-    note('Running with ' + agents[t.agent] + ' · Preview');
-  } else go('task/' + t.id);
+  return studioApi.launch(text, forceBackground, saveLater);
 }
 function loadPrompt(text, agent) {
   const draft = launchDraft();
@@ -391,11 +283,9 @@ function groups(list) {
       if (scope === 'saved' && t.status !== 'saved') return false;
       if (scope === 'free' && t.project !== -1) return false;
       if (scope === 'done' && t.status !== 'done') return false;
-      if (!connected && scope === 'all' && route() !== 'tasks' && !q && t.status === 'done')
-        return false;
       return (
         !q ||
-        (connected && studioApi.matches(t)) ||
+        studioApi.matches(t) ||
         [t.title, t.brief, t.notes, project(t), agents[t.agent], ...t.chat.map((m) => m[1])].some((x) =>
           x?.toLowerCase().includes(q),
         )
@@ -437,17 +327,19 @@ function groups(list) {
   );
 }
 function listFor(r) {
-  return data.tasks.filter((t) => r === 'tasks' || t.project === Number(r.split('/')[1]));
+  return data.tasks.filter(
+    (t) => !t.archived && (r === 'tasks' || t.project === Number(r.split('/')[1])),
+  );
 }
 function page(r) {
   if (r === 'workspace') return home();
   if (r === 'archive')
     return (
-      heading('Completed tasks') +
+      heading('Archive') +
       (section(
-        'Completed',
-        data.tasks.filter((t) => t.status === 'done'),
-      ) || empty('No completed tasks.'))
+        'Archived',
+        data.tasks.filter((t) => t.archived),
+      ) || empty('No archived tasks.'))
     );
   if (r === 'inbox')
     return (
@@ -462,7 +354,7 @@ function page(r) {
                 '<span class="grow cut"><strong>' +
                   esc(t.title) +
                   '</strong><br><small>' +
-                  esc(t.chat.at(-1)?.[1]) +
+                  esc(t.chat.at(-1)?.[1] || t.job?.info) +
                   '</small></span>' +
                   glyph('chevronRight'),
                 'inbox-row',
@@ -494,12 +386,26 @@ function page(r) {
       '</div>'
     );
   return (
-    heading(r === 'tasks' ? 'Tasks' : data.projects[Number(r.split('/')[1])]) +
+    heading(
+      r === 'tasks' ? 'Tasks' : data.projects[Number(r.split('/')[1])],
+      r === 'tasks'
+        ? button('go:archive', 'Archive', 'quiet')
+        : button('projectSettings:' + r.split('/')[1], 'Project settings', 'quiet'),
+    ) +
+    (r.startsWith('project/')
+      ? '<p class="project-summary">' +
+        listFor(r).filter((t) => t.status === 'done').length +
+        ' of ' +
+        listFor(r).length +
+        ' completed · ' +
+        listFor(r).filter((t) => streams.has(t.id)).length +
+        ' running</p>'
+      : '') +
     '<div class="tools"><input type="search" id="filter" placeholder="Search tasks and chats" aria-label="Search tasks and chats" value="' +
     esc(filter) +
     '"><select id="scope" aria-label="Show tasks">' +
     [
-      ['all', connected || r === 'tasks' ? 'All tasks' : 'Open'],
+      ['all', 'All tasks'],
       ['running', 'Running'],
       ['free', 'No project'],
       ['saved', 'Saved'],
@@ -525,7 +431,7 @@ function inspector(t) {
       .map(
         (k) =>
           '<label>' +
-          (k === 'brief' ? 'Brief' : connected ? 'Notes shared with the selected agent' : 'Notes') +
+          (k === 'brief' ? 'Brief' : 'Notes shared with the selected agent') +
           '<textarea data-field="' +
           k +
           '" rows="5">' +
@@ -541,54 +447,6 @@ function inspector(t) {
           'quiet',
         )) +
     '</aside>'
-  );
-}
-function stopReply(t) {
-  const stream = streams.get(t.id);
-  if (!stream) return;
-  clearInterval(stream.timer);
-  streams.delete(t.id);
-  delete t.pendingDemo;
-  t.chat.push([
-    agents[stream.agent],
-    stream.body + (stream.body.length < stream.full.length ? ' …' : ''),
-    stream.agent,
-  ]);
-  if (active() !== t) {
-    t.unread = true;
-    t.at = Date.now();
-  }
-  save();
-  if (route() === 'workspace') {
-    refreshFeed();
-    return;
-  }
-  if (active() !== t && (dialog.open || inspect || document.activeElement?.id === 'filter')) return;
-  const typing = document.activeElement?.id === 'draft';
-  const sc = $('.scroll');
-  const follow = active() === t && sc.scrollTop + sc.clientHeight >= sc.scrollHeight - 72;
-  draw(follow);
-  if (typing) $('#draft')?.focus({ preventScroll: true });
-}
-function previewReply(t, full) {
-  const stream = { agent: t.agent, body: '', full };
-  if (t.background) {
-    t.pendingDemo = full;
-    save();
-  }
-  streams.set(t.id, stream);
-  stream.timer = setInterval(
-    () => {
-      stream.body = full.slice(0, stream.body.length + 4);
-      if (active() === t && $('#stream')) {
-        const sc = $('.scroll'),
-          follow = sc.scrollHeight - sc.scrollTop - sc.clientHeight < 72;
-        $('#stream').textContent = stream.body;
-        if (follow) sc.scrollTop = sc.scrollHeight;
-      }
-      if (stream.body === full) stopReply(t);
-    },
-    t.background ? 260 : 65,
   );
 }
 function thread(t) {
@@ -619,7 +477,7 @@ function thread(t) {
     '<h1>' +
     esc(t.title) +
     '</h1>' +
-    (connected ? studioApi.links(t) : '') +
+    studioApi.links(t) +
     (messages || empty(t.brief || 'Start a conversation.')) +
     (live
       ? '<article class="message"><div class="by">' +
@@ -629,27 +487,28 @@ function thread(t) {
         '</p></article>'
       : '') +
     '</div></div>' +
-    (t.status === 'saved'
-      ? '<div class="compose spread">Saved for later<div class="flex">' +
-        button('startSaved:background', 'Background', 'quiet') +
-        button('startSaved:interactive', 'Start', 'primary') +
-        '</div></div>'
-      : t.status === 'done'
-        ? '<div class="compose spread">Completed' +
-          button('done:' + t.id, 'Reopen task', 'quiet') +
-          '</div>'
-        : '<form class="compose" id="chat"><textarea aria-label="Message" id="draft" rows="2" placeholder="Message ' +
-          agents[t.agent] +
-          '…">' +
-          esc(t.draft) +
-          '</textarea><div class="foot"><span>' +
-          (connected ? '' : 'Simulated replies · ') +
-          agents[t.agent] +
-          '</span>' +
-          (live
-            ? icon('stop', 'stop', 'Stop reply')
-            : '<button class="send" aria-label="Send message">' + glyph('up') + '</button>') +
-          '</div></form>') +
+    (t.archived
+      ? ''
+      : t.status === 'saved'
+        ? '<div class="compose spread">Saved for later<div class="flex">' +
+          button('startSaved:background', 'Background', 'quiet') +
+          button('startSaved:interactive', 'Start', 'primary') +
+          '</div></div>'
+        : t.status === 'done'
+          ? '<div class="compose spread">Completed' +
+            button('done:' + t.id, 'Reopen task', 'quiet') +
+            '</div>'
+          : '<form class="compose" id="chat"><textarea aria-label="Message" id="draft" rows="2" placeholder="Message ' +
+            agents[t.agent] +
+            '…">' +
+            esc(t.draft) +
+            '</textarea><div class="foot"><span>' +
+            agents[t.agent] +
+            '</span>' +
+            (live
+              ? icon('stop', 'stop', 'Stop reply')
+              : '<button class="send" aria-label="Send message">' + glyph('up') + '</button>') +
+            '</div></form>') +
     '</div>' +
     (inspect ? inspector(t) : '') +
     '</div>'
@@ -659,13 +518,13 @@ let last = '',
   previousPage = 'workspace';
 const scrolls = new Map();
 function draw(end = false) {
-  if (connected && studioApi.quick) return studioApi.compose();
+  if (studioApi.quick) return studioApi.compose();
   const t = active(),
     r = route(),
     changed = last !== r;
   if ($('.scroll')) scrolls.set(last, $('.scroll').scrollTop);
   if (changed) {
-    if (connected && t) studioApi.load(t);
+    if (t) studioApi.load(t);
     if (t && !last.startsWith('task/')) previousPage = last || 'workspace';
     focus = false;
     recentOpen = false;
@@ -675,7 +534,7 @@ function draw(end = false) {
     drawer = false;
   }
   if (t?.unread) {
-    if (connected) studioApi.read(t);
+    studioApi.read(t);
     t.unread = false;
     save();
   }
@@ -691,7 +550,7 @@ function draw(end = false) {
     '</main>';
   const s = $('.scroll');
   s.scrollTop =
-    connected && t?.job?.state === 'done' && end
+    t?.job?.state === 'done' && end
       ? 0
       : end
         ? s.scrollHeight
@@ -703,8 +562,7 @@ function draw(end = false) {
 function go(r) {
   drawer = false;
   if (route() === r) draw();
-  else
-    location.hash = '#' + (connected && r.startsWith('task/') ? 'task/' + get(r.split('/')[1]).slug : r);
+  else location.hash = '#' + (r.startsWith('task/') ? 'task/' + get(r.split('/')[1]).slug : r);
 }
 function popup(title, body) {
   dialog.innerHTML =
@@ -722,7 +580,7 @@ function results(q = '') {
     ...links.map(([id, name]) => ['go:' + id, name, id]),
     ['new', 'New task', 'plus'],
     ['newProject', 'New project', 'folder'],
-    ['go:archive', 'Completed tasks', 'archive'],
+    ['go:archive', 'Archive', 'archive'],
     ['settings', 'Settings', 'settings'],
     ...data.projects.map((p, i) => ['go:project/' + i, p, 'project']),
     ...data.tasks.map((t) => ['go:task/' + t.id, t.title, t.status === 'done' ? 'check' : 'message']),
@@ -744,28 +602,13 @@ function createProject() {
       '<button class="primary">Create</button></div></form>',
   );
 }
-function setCompletion(t, status) {
-  if (t.status === status) return;
-  if (status === 'done') stopReply(t);
-  const old = { status: t.status, at: t.at },
-    pin = data.pin;
-  t.status = status;
-  t.at = Date.now();
-  if (status === 'done' && pin === t.id) data.pin = null;
-  save();
-  draw();
-  note(status === 'done' ? 'Task completed' : 'Task reopened', () => {
-    Object.assign(t, old);
-    if (pin === t.id && data.pin === null) data.pin = pin;
-    save();
-    draw();
-  });
-}
 function action(spec) {
   const [a, id] = spec.split(':'),
     t = id !== undefined && a !== 'startSaved' ? get(id) : active();
   if (dialog.open) dialog.close();
-  if (connected && studioApi.action(a, id, t, spec)) return;
+  if (t?.archived && ['done', 'assign', 'file', 'inspect', 'agent', 'terminal', 'handoff'].includes(a))
+    return note('Archived task · Read only');
+  if (studioApi.action(a, id, t, spec)) return;
   switch (a) {
     case 'toggleRecent':
       recentOpen = !recentOpen;
@@ -795,18 +638,6 @@ function action(spec) {
     case 'saveLater':
       launch(false, true);
       return;
-    case 'startSaved': {
-      if (!t || t.status !== 'saved') return;
-      t.status = 'progress';
-      t.background = id === 'background';
-      t.at = Date.now();
-      t.chat.push(['You', t.brief || t.title, t.agent]);
-      previewReply(t, 'The saved request is ready. This is a simulated response.');
-      save();
-      if (t.background) go('workspace');
-      else draw(true);
-      return;
-    }
     case 'assign':
       popup(
         'Move to project',
@@ -823,10 +654,6 @@ function action(spec) {
           .join(''),
       );
       return;
-    case 'file':
-      t.project = Number(spec.split(':')[2]);
-      note('Saved · ' + project(t));
-      break;
     case 'reuse':
       loadPrompt(t.chat.find((m) => m[0] === 'You')?.[1] || t.brief || t.title, t.agent);
       return;
@@ -877,10 +704,6 @@ function action(spec) {
       save();
       action('library');
       return;
-    case 'halt':
-      stopReply(t);
-      note('Stopped');
-      return;
     case 'newProject':
       createProject();
       return;
@@ -891,9 +714,6 @@ function action(spec) {
     case 'inspect':
       inspect = !inspect;
       break;
-    case 'done':
-      setCompletion(t, t.status === 'done' ? 'progress' : 'done');
-      return;
     case 'pin':
       data.pin = data.pin === t.id ? null : t.id;
       note(data.pin === null ? 'Unpinned' : 'Pinned to workspace');
@@ -930,20 +750,13 @@ function action(spec) {
               'choice' + (t.agent === i ? ' active' : ''),
             ),
           )
-          .join('') +
-          (connected
-            ? '<p>Sending shares recent conversation context with the selected agent.</p>'
-            : '<p class="small">Preview only. No messages leave this device.</p>'),
+          .join('') + '<p>Sending shares recent conversation context with the selected agent.</p>',
       );
       return;
-    case 'stop':
-      stopReply(t);
-      draw();
-      return;
     case 'switch':
-      if (!connected) stopReply(active());
-      else delete data.model;
+      delete data.model;
       active().agent = Number(id);
+      studioApi.check(Number(id), false).catch((e) => note(e.message));
       break;
     case 'undo':
       $('#toast').hidden = true;
@@ -956,33 +769,6 @@ function action(spec) {
           results() +
           '</div>',
       );
-      return;
-    case 'settings':
-      popup(
-        'Preview settings',
-        '<p>Sample workspace. Changes stay in this browser. Agents and terminal sessions are simulated.</p><p>⌘ K &nbsp; Search<br>⌘ 1–4 &nbsp; Navigate<br>⌘ J &nbsp; Quick start<br>⌘ Enter &nbsp; Start a task<br>⌘ Shift Enter &nbsp; Background task<br>N &nbsp; New task<br>F &nbsp; Focus mode in a task<br>Space &nbsp; Preview a task row<br>Esc &nbsp; Step back</p>' +
-          button('reset', 'Reset sample data', 'quiet'),
-      );
-      return;
-    case 'reset':
-      popup(
-        'Reset this preview?',
-        '<p>Clear your preview tasks, notes and drafts?</p><div class="foot">' +
-          button('close', 'Cancel') +
-          button('confirm', 'Reset preview', 'primary') +
-          '</div>',
-      );
-      return;
-    case 'confirm':
-      scope = 'all';
-      for (const v of streams.values()) clearInterval(v.timer);
-      streams.clear();
-      data = seed();
-      recentOpen = false;
-      scrolls.clear();
-      save();
-      $('#toast').hidden = true;
-      go('workspace');
       return;
     default:
       return;
@@ -1010,7 +796,7 @@ document.addEventListener('input', (e) => {
   }
   if (x.id === 'search') $('.results').innerHTML = results(x.value);
   if (x.id === 'filter') {
-    if (connected) studioApi.search(x.value);
+    studioApi.search(x.value);
     filter = x.value;
     $('#results').innerHTML = groups(listFor(route()));
   }
@@ -1038,17 +824,7 @@ document.addEventListener('change', (e) => {
     t = active();
   if (!t) return;
 
-  if (connected && field) return studioApi.edit(t, field, e.target.value);
-  if (field === 'project') t.project = Number(e.target.value);
-  else if (field === 'title') {
-    t.title = e.target.value.trim() || t.title;
-    e.target.value = t.title;
-    $('.thread h1').textContent = t.title;
-    save();
-    return;
-  } else return;
-  save();
-  draw();
+  if (field) return studioApi.edit(t, field, e.target.value);
 });
 document.addEventListener('submit', (e) => {
   e.preventDefault();
@@ -1061,35 +837,14 @@ document.addEventListener('submit', (e) => {
     const t = active(),
       text = t.draft.trim();
     if (!text || streams.has(t.id)) return;
-    if (connected) return studioApi.send(t, text, false);
-    t.background = false;
-    t.chat.push(['You', text, t.agent]);
-    previewReply(
-      t,
-      [
-        'I’d start by clarifying the smallest useful change. What should stay exactly as it is?',
-        'I can break this into implementation steps. Which behavior should we test first?',
-        'One alternative is to simplify the first step. Which constraint matters most?',
-      ][t.agent],
-    );
-    t.draft = '';
-    t.at = Date.now();
-    if (t.status !== 'progress') t.status = 'progress';
-    save();
-    draw(true);
-    $('#draft').focus();
-    return;
+    return studioApi.send(t, text, false);
   }
   const d = new FormData(f),
     title = d.get('title').trim();
   if (!title) return;
   dialog.close();
   if (f.id === 'createProject') {
-    if (connected) return studioApi.project(title);
-    data.projects.push(title);
-    save();
-    go('project/' + (data.projects.length - 1));
-    return;
+    return studioApi.project(title);
   }
 });
 document.addEventListener('keydown', (e) => {
@@ -1109,7 +864,7 @@ document.addEventListener('keydown', (e) => {
     }
     return;
   }
-  if (connected && studioApi.quick) {
+  if (studioApi.quick) {
     if (k === 'enter' && e.target.id === 'request' && (!e.shiftKey || mod)) {
       e.preventDefault();
       if (!e.repeat) launch(mod && e.shiftKey);
@@ -1183,8 +938,4 @@ mobile.addEventListener('change', () => {
   drawer = false;
   draw();
 });
-if (connected) studioApi.boot();
-else {
-  for (const t of data.tasks) if (t.pendingDemo) previewReply(t, t.pendingDemo);
-  draw();
-}
+studioApi.boot();

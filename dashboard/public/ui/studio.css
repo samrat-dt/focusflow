@@ -1,6 +1,6 @@
 @font-face {
   font-family: Inter;
-  src: url(../public/ui/fonts/inter.woff2) format('woff2');
+  src: url(/ui/fonts/inter.woff2) format('woff2');
   font-weight: 100 900;
 }
 :root {
@@ -2112,4 +2112,150 @@ dialog iframe {
   border: none;
   border-radius: 12px;
   background: white;
+}
+
+/* Workspace preferences */
+dialog:has(.preferences) {
+  width: min(880px, 94vw);
+  max-width: 94vw;
+  max-height: 90vh;
+  padding: 26px;
+  background: #1a1a1def;
+}
+.preferences {
+  display: grid;
+  grid-template-columns: 180px minmax(0, 1fr);
+  margin-top: 22px;
+  gap: 24px;
+  height: min(540px, 68vh);
+}
+.preferences aside {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.preferences aside button {
+  justify-content: flex-start;
+  text-align: left;
+  color: #b9b9be;
+  padding: 11px 14px;
+  white-space: normal;
+}
+.preferences aside button[aria-current='true'] {
+  background: #ffffff12;
+  color: white;
+}
+.preferences section {
+  overflow: auto;
+  padding: 4px 14px 15px 0;
+}
+.preferences section h2 {
+  font-size: 22px;
+  letter-spacing: -0.6px;
+  margin-bottom: 18px;
+}
+.preference,
+.pref-tools {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  min-width: 0;
+}
+.preference {
+  padding: 16px 0;
+  border-bottom: 1px solid #ffffff10;
+  overflow-wrap: anywhere;
+}
+.preference > div {
+  min-width: 0;
+}
+.preference strong {
+  font-size: 14px;
+  font-weight: 540;
+}
+.preference p,
+#prefStatus {
+  font-size: 13px;
+  color: #b3b3bb;
+  line-height: 1.55;
+  margin: 5px 0 0;
+}
+.preference :is(input, select, button),
+.pref-tools select,
+.recovery input {
+  background: #ffffff09;
+  border: 1px solid #ffffff17;
+  padding: 8px 10px;
+  border-radius: 9px;
+  font-size: 13px;
+  width: auto;
+  max-width: 200px;
+  color: inherit;
+}
+.preference input {
+  width: 146px;
+}
+.pref-tools select {
+  min-width: 0;
+}
+#prefStatus {
+  position: sticky;
+  bottom: 0;
+  background: #202024;
+  border-radius: 8px;
+}
+#prefStatus:not(:empty) {
+  padding: 12px;
+}
+#diagnostics {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.recovery {
+  max-width: 480px;
+  margin: 12vh auto;
+  grid-column: 1/-1;
+  padding: 26px;
+  line-height: 1.6;
+}
+.recovery input {
+  max-width: 100%;
+  margin-right: 8px;
+}
+.contrast {
+  --bg: #000;
+  --rail: #101010;
+  --sub: #d6d6da;
+  --soft: #c9c9d0;
+  --line: #535359;
+}
+.reduce * {
+  animation: none !important;
+  transition: none !important;
+  scroll-behavior: auto !important;
+}
+@media (max-width: 700px) {
+  .preferences {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .preferences aside {
+    flex-direction: row;
+    overflow-x: auto;
+    flex-shrink: 0;
+  }
+  .preferences aside button {
+    white-space: nowrap;
+  }
+  .preference {
+    flex-wrap: wrap;
+  }
+}
+
+.project-summary {
+  font-size: 13px;
+  color: var(--sub);
+  margin: 0 0 24px;
 }

@@ -1,7 +1,56 @@
 'use strict';
 const studioApi = (() => {
   const codes = ['claude', 'codex', 'grok'];
-  const quick = location.search.includes('quick');
+  const params = new URLSearchParams(location.hash.slice(1));
+  const quick = location.search.includes('quick') || params.get('route') === '/quick';
+  let token = params.get('token');
+  try {
+    if (token) localStorage.setItem('focusflow-token', token);
+    else token = localStorage.getItem('focusflow-token');
+  } catch {}
+  if (params.has('token') || params.has('route') || params.has('task')) {
+    const target = params.get('route') || (params.has('task') ? '/task/' + params.get('task') : '/home');
+    history.replaceState(
+      null,
+      '',
+      location.pathname + (quick ? '?quick' : '') + '#' + (quick ? 'workspace' : target),
+    );
+  }
+  function recover(message) {
+    if (dialog.open) dialog.close();
+    shell.innerHTML =
+      '<section class="recovery"><h1>FocusFlow</h1><p>' +
+      esc(message) +
+      '</p><p>Open the Mac app again, or paste the local dashboard key from ~/.focusflow/dashboard/token.</p><input id="accessKey" type="password" autocomplete="off" placeholder="Dashboard key" aria-label="Dashboard key"><button id="retryAccess" class="primary">Reconnect</button></section>';
+    $('#retryAccess').onclick = () => {
+      const newKey = $('#accessKey').value.trim();
+      if (newKey)
+        location.replace('/' + (quick ? '?quick' : '') + '#token=' + encodeURIComponent(newKey));
+      location.reload();
+    };
+  }
+  function menuRoute() {
+    const name = location.hash.replace(/^#\/?/, '');
+    if (!/^(memory|settings|about|help)(\/|$)/.test(name)) return;
+    history.replaceState(null, '', '#workspace');
+    preferencesView.show(name === 'memory' ? 4 : name === 'settings' ? 0 : 7);
+  }
+  async function check(index, fresh = true) {
+    const list = (await api('agents' + (fresh ? '?fresh=1' : ''))).agents;
+    const r = list.find((x) => x.agent === codes[index]);
+    if (!r) throw Error('Agent check unavailable');
+    if (r.state === 'unknown') note('Sign-in status unknown. The CLI may ask you to connect.');
+    if (['ready', 'unknown'].includes(r.state)) return true;
+    if (quick) globalThis.webkit?.messageHandlers.focusflow.postMessage({ height: 290 });
+    popup(
+      'Connect your agent',
+      preferencesView.provider(r) +
+        '<p>Your request is saved. Sign in, then retry or select another agent.</p>' +
+        button('check:' + index, 'Check again', 'primary') +
+        button('close', 'Switch agent', 'quiet'),
+    );
+    return false;
+  }
   let pool = [];
   let projects = [],
     busy = false,
@@ -12,12 +61,13 @@ const studioApi = (() => {
     const r = await fetch('/api/' + path, {
       method: body ? 'POST' : 'GET',
       headers: {
-        'x-focusflow-token': localStorage.getItem('focusflow-token') || '',
+        'x-focusflow-token': token || '',
         'Content-Type': 'application/json',
       },
       body: body ? JSON.stringify(body) : undefined,
     });
     const result = await r.json();
+    if (r.status === 401) recover('The dashboard access key is missing or expired.');
     if (!r.ok) throw Error(result.error || 'Request failed');
     return result;
   }
@@ -67,7 +117,7 @@ const studioApi = (() => {
     let next = Math.max(-1, ...saved.map((t) => t.id)) + 1;
     streams.clear();
     data.tasks = all.tasks
-      .filter((x) => !x.archived && (!x.kind || x.kind === 'regular'))
+      .filter((x) => !x.kind || x.kind === 'regular')
       .map((x) => {
         const old = saved.find((t) => t.slug === x.slug);
         const job = j.jobs.find((y) => y.slug === x.slug);
@@ -75,6 +125,7 @@ const studioApi = (() => {
         const t = Object.assign(old || { id: next++ }, {
           slug: x.slug,
           title: x.name,
+          archived: x.archived,
           live: x.live,
           hasSession: x.has_session,
           job,
@@ -97,17 +148,27 @@ const studioApi = (() => {
   }
   async function load(t) {
     try {
-      const [detail, past, local] = await Promise.all([
+      const [detail, past, local, thread] = await Promise.all([
         api('tasks/' + t.slug),
         api('history?slug=' + t.slug).catch((e) => ({ warnings: [e.message] })),
         api('studio?slug=' + t.slug),
+        api('tasks/' + t.slug + '/thread').catch(() => null),
       ]);
+      t.updates = detail.notes || [];
       t.files = local.files || [];
       t.assignments = local.assignments || [];
       t.brief = detail.brief || t.request || '';
       t.chat = [
         ...(past.turns || []).map((x) => ({ ...x, at: Date.parse(x.at) })),
         ...(past.includes_studio ? [] : local.turns),
+        ...(thread?.messages || [])
+          .filter((m) => ![...(past.turns || []), ...local.turns].some((x) => x.text === m.body))
+          .map((m) => ({
+            at: Date.parse(m.at),
+            role: m.direction === 'out' ? 'user' : 'assistant',
+            agent: thread.harness || codes[t.agent],
+            text: m.body,
+          })),
       ]
         .sort((a, b) => a.at - b.at)
         .map((x) => {
@@ -138,19 +199,26 @@ const studioApi = (() => {
       busy = false;
     }
   }
-  async function start(t, text, background) {
+  async function start(t, text, background, checked = false) {
+    const selected = t.agent;
+    if (!checked && !(await check(selected))) return;
+    if (t.agent !== selected) return note('Agent changed. Send when ready.');
     await api('studio', {
       op: 'start',
       slug: t.slug,
       text,
       agent: codes[t.agent],
       background,
-      model: data.modelAgent === t.agent ? data.model || undefined : undefined,
+      model:
+        data.modelAgent === t.agent && data.model
+          ? data.model
+          : data.models?.[codes[t.agent]] || undefined,
+      excluded: data.excluded || [],
       budget: data.budget,
       team: !!data.team && background,
       memory: t.notes,
     });
-    t.draft = '';
+    if (t.draft.trim() === text) t.draft = '';
     save();
     await sync();
     if (quick) {
@@ -168,7 +236,14 @@ const studioApi = (() => {
   }
   function launch(text, bg, later) {
     return guarded(async () => {
-      const d = launchDraft();
+      const d = { ...launchDraft() };
+      if (!later && !(await check(d.agent))) return;
+      if (
+        launchDraft().text !== d.text ||
+        launchDraft().agent !== d.agent ||
+        launchDraft().project !== d.project
+      )
+        return note('Draft changed. Send when ready.');
       const name =
         text.split('\n')[0].replace(/\s+/g, ' ').replace(/^-+/, '').trim().slice(0, 90) || 'New task';
       const result = await api('capture', {
@@ -181,7 +256,7 @@ const studioApi = (() => {
       if (!t) throw Error('Task saved. Reload to open it.');
       t.request = text;
       t.agent = d.agent;
-      data.launch = { text: '', agent: t.agent, project: -1 };
+      if (launchDraft().text === d.text) data.launch = { text: '', agent: t.agent, project: -1 };
       save();
       draw();
       if (text.length > 2000) await api('tasks/' + t.slug + '/brief', { text });
@@ -190,7 +265,7 @@ const studioApi = (() => {
         return;
       }
       try {
-        await start(t, text, bg);
+        await start(t, text, bg, true);
       } catch (e) {
         if (quick) globalThis.webkit?.messageHandlers.focusflow.postMessage({ task: t.slug });
         else go('task/' + t.id);
@@ -237,6 +312,13 @@ const studioApi = (() => {
   }
   function action(a, id, t, spec) {
     switch (a) {
+      case 'check':
+        check(Number(id))
+          .then((ok) => {
+            if (ok) note('Ready. Send your saved request when you’re ready.');
+          })
+          .catch(report);
+        break;
       case 'done':
         change(t, t.status === 'done' ? 'reopen' : 'done').catch(report);
         break;
@@ -292,9 +374,10 @@ const studioApi = (() => {
         });
         break;
       case 'newTerminal':
-        api('open', { slug: t.slug, harness: codes[t.agent] })
-          .then((r) => note(r.output))
-          .catch(report);
+        guarded(async () => {
+          if (await check(t.agent))
+            note((await api('open', { slug: t.slug, harness: codes[t.agent] })).output);
+        });
         break;
       case 'attach': {
         if (quick && globalThis.webkit?.messageHandlers?.focusflow) {
@@ -312,29 +395,13 @@ const studioApi = (() => {
         globalThis.webkit?.messageHandlers.focusflow.postMessage('capture');
         break;
       case 'settings':
-      case 'options':
-        popup(
-          'Run settings',
-          '<label>Model ID for the selected agent<input class="wide" id="model" placeholder="Provider default" value="' +
-            esc(data.model) +
-            '"></label><label>Background work<select id="budget">' +
-            ['efficient', 'balanced', 'thorough']
-              .map((x) => option(x, x, data.budget || 'balanced'))
-              .join('') +
-            '</select></label><label>Delegation<select id="team">' +
-            option('solo', 'Selected agent only', data.team ? 'team' : 'solo') +
-            option(
-              'team',
-              'Team · route by task and verify independently',
-              data.team ? 'team' : 'solo',
-            ) +
-            '</select></label><p>Team shares task content, context and file access with installed providers (' +
-            esc(pool.join(', ')) +
-            '). The lead integrates the result. Extra provider charges may apply.</p><p>Up to 0, 2 or 4 subtasks. One run at a time, up to 30 minutes. Each step includes verification and one repair attempt. Provider charges may apply.</p><p>⌘ K Search · ⌘ J Compose · F Focus</p><a href="/?classic">Advanced dashboard</a>',
-        );
+        preferencesView.show();
         break;
-      case 'reset':
-      case 'confirm':
+      case 'projectSettings':
+        preferencesView.project(Number(id));
+        break;
+      case 'options':
+        preferencesView.show(2);
         break;
       default:
         return false;
@@ -347,6 +414,7 @@ const studioApi = (() => {
       t.job?.state === 'done'
         ? t.chat.findLast((x) => x[0] !== 'You' && !x[0].startsWith('Verification'))
         : null;
+    if (t.archived) return '<p>Archived · Read only</p>';
     return (
       (final
         ? '<details class="delivery" open><summary>Delivered</summary><p>' +
@@ -361,6 +429,13 @@ const studioApi = (() => {
           t.assignments
             .map((x) => '<p>' + esc(x.agent + ' · ' + x.role + ' — ' + x.reason) + '</p>')
             .join('') +
+          '</details>'
+        : '') +
+      (t.updates?.length
+        ? '<details><summary>Task updates · ' +
+          t.updates.length +
+          '</summary>' +
+          t.updates.map((n) => '<p>' + esc(n.date) + '<br>' + esc(n.text) + '</p>').join('') +
           '</details>'
         : '') +
       (t.warning ? '<p>' + esc(t.warning) + '</p>' : '') +
@@ -444,7 +519,7 @@ const studioApi = (() => {
     const d = launchDraft();
     const disabled = d.text.trim() ? '' : 'disabled';
     shell.innerHTML = `<form id="launch" class="spot">
-      <div class="spot-entry"><img src="favicon.svg" alt="" width="28" height="28">
+      <div class="spot-entry"><img src="/ui/favicon.svg" alt="" width="28" height="28">
       <textarea id="request" rows="1" placeholder="Ask anything…" aria-label="Task" required>${esc(d.text)}</textarea></div>
       <div class="spot-actions">
       <label>${glyph('terminal')}<select id="launchAgent" aria-label="Agent">${agents.map((a, i) => option(i, a, d.agent)).join('')}</select>${glyph('chevronDown')}</label>
@@ -464,8 +539,45 @@ const studioApi = (() => {
         document.documentElement.classList.add('quick');
         document.addEventListener('input', resizeComposer);
       }
+      preferencesView.appearance();
+      if (quick) {
+        const inherit = () => {
+          try {
+            const shared = JSON.parse(localStorage.getItem('focusflow.studio.v1') || '{}');
+            for (const k of ['defaultAgent', 'models', 'budget', 'appearance', 'reduce'])
+              if (shared[k] !== undefined) data[k] = shared[k];
+            if (!data.launch?.text && data.defaultAgent !== undefined)
+              launchDraft().agent = data.defaultAgent;
+            preferencesView.appearance();
+          } catch {}
+        };
+        inherit();
+        addEventListener('storage', inherit);
+        dialog.addEventListener?.('close', () => resizeComposer());
+      }
       await sync();
       draw();
+      menuRoute();
+      api('agents')
+        .then(({ agents: list }) => {
+          if (
+            !quick &&
+            !data.onboarded &&
+            !dialog.open &&
+            !data.tasks.length &&
+            !launchDraft().text &&
+            !list.some((x) => x.state === 'ready')
+          ) {
+            data.onboarded = true;
+            save();
+            popup(
+              'Connect your agents',
+              list.map(preferencesView.provider).join('') +
+                button('close', 'Continue without connecting', 'quiet'),
+            );
+          }
+        })
+        .catch(report);
       for (const event of ['dragover', 'drop', 'paste'])
         document.addEventListener(event, (e) => {
           const transfer = e.clipboardData || e.dataTransfer;
@@ -486,10 +598,7 @@ const studioApi = (() => {
       ]) {
         addEventListener('ff:' + event, () => globalThis.action(command));
       }
-      addEventListener('hashchange', () => {
-        if (/^#\/(memory|settings|about|help)(\/|$)/.test(location.hash))
-          location.assign('/?classic' + location.hash);
-      });
+      addEventListener('hashchange', menuRoute);
       addEventListener('focus', () => {
         if (!busy && !dialog.open)
           sync()
@@ -511,6 +620,7 @@ const studioApi = (() => {
           save();
         }
         if (e.target.id === 'launchAgent') {
+          check(Number(e.target.value), false).catch(report);
           delete data.model;
           save();
         }
@@ -520,14 +630,15 @@ const studioApi = (() => {
           globalThis.webkit?.messageHandlers.focusflow.postMessage('close');
       });
     } catch (e) {
-      $('#shell').innerHTML =
-        '<section class="page"><h1>Focusflow</h1><p>' +
-        esc(e.message) +
-        '</p><a href="/?classic">Reconnect dashboard</a></section>';
+      recover(e.message);
     }
   }
   return {
     quick,
+    api,
+    recover,
+    projects: () => projects,
+    check,
     compose,
     boot,
     read,
