@@ -24,8 +24,11 @@ function preview(bundle, additions = {}) {
       },
     });
   const listen = (k, fn) => {
-    const prev=events[k];
-    events[k]=(...args)=>{prev?.(...args);fn(...args)};
+    const prev = events[k];
+    events[k] = (...args) => {
+      prev?.(...args);
+      fn(...args);
+    };
   };
   const context = vm.createContext({
     ...additions,
@@ -286,4 +289,34 @@ test('connected workspace renders real tasks, merges history and dispatches one 
   assert.equal(pending.length, 2);
   assert.equal(pending[1][1].slug, 'new');
   assert.equal(pending[1][1].background, true);
+});
+
+test('floating composer stays compact, accepts Return and hands the new task to the main window', async () => {
+  const messages = [],
+    calls = [];
+  const bundle =
+    `location.search='?quick';document.documentElement=document.querySelector('html');
+ document.querySelector('#request').value='';
+ globalThis.webkit={messageHandlers:{focusflow:{postMessage:m=>messages.push(m)}}};
+ const tasks=[];
+ globalThis.fetch=async (path,options)=>{
+ const key=path.slice(5);
+ if(options.body)calls.push(JSON.parse(options.body));
+ if(key==='capture') tasks.push({slug:'new',name:'Build',status:'backlog'});
+ return {ok:true,json:async()=>({tasks,projects:[],jobs:[],slug:'new'})}
+ };\n` + [read('icons.js'), read('live.js'), read('studio.js')].join('\n');
+  const { nodes, events, run } = preview(bundle, { messages, calls });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.match(nodes['#shell'].innerHTML, /Ask anything/);
+  assert.doesNotMatch(nodes['#shell'].innerHTML, /Recent chats|New task|<nav|<header/);
+  run("launchDraft().text='Build'");
+  const enter = { key: 'Enter', target: { id: 'request' }, preventDefault() {} };
+  events.keydown({ ...enter, shiftKey: true });
+  assert.equal(calls.length, 0);
+  events.keydown(enter);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(calls[1].background, false);
+  assert.equal(messages.at(-1).task, 'new');
+  events.keydown({ ...enter, key: 'Escape' });
+  assert.equal(messages.at(-1), 'close');
 });

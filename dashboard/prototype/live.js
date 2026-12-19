@@ -143,12 +143,17 @@ const studioApi = (() => {
     t.draft = '';
     save();
     await sync();
+    if (quick) {
+      compose();
+      globalThis.webkit?.messageHandlers.focusflow.postMessage(background ? 'close' : { task: t.slug });
+      return;
+    }
     if (!background) go('task/' + t.id);
     else {
       go('workspace');
       note('Running with ' + agents[t.agent]);
     }
-    if (quick && background) globalThis.webkit?.messageHandlers.focusflow.postMessage('close');
+
     if (active() === t) await load(t);
   }
   function launch(text, bg, later) {
@@ -177,7 +182,8 @@ const studioApi = (() => {
       try {
         await start(t, text, bg);
       } catch (e) {
-        go('task/' + t.id);
+        if (quick) globalThis.webkit?.messageHandlers.focusflow.postMessage({ task: t.slug });
+        else go('task/' + t.id);
         throw e;
       }
     });
@@ -244,6 +250,10 @@ const studioApi = (() => {
         api('open', { slug: t.slug, harness: codes[t.agent] }).catch(report);
         break;
       case 'attach': {
+        if (quick && globalThis.webkit?.messageHandlers?.focusflow) {
+          globalThis.webkit.messageHandlers.focusflow.postMessage('files');
+          break;
+        }
         const picker = document.createElement('input');
         picker.type = 'file';
         picker.multiple = true;
@@ -351,9 +361,37 @@ const studioApi = (() => {
     };
     reader.readAsDataURL(file);
   }
+  function resizeComposer() {
+    const field = $('#request');
+    if (!field) return;
+    field.rows = Math.min(6, Math.max(1, field.value.split('\n').length));
+    while (field.rows < 6 && field.scrollHeight > field.clientHeight + 1) field.rows++;
+    globalThis.webkit?.messageHandlers.focusflow.postMessage({ height: $('#launch').offsetHeight });
+  }
+  function compose() {
+    const d = launchDraft();
+    const disabled = d.text.trim() ? '' : 'disabled';
+    shell.innerHTML = `<form id="launch" class="spot">
+      <div class="spot-entry"><img src="favicon.svg" alt="" width="28" height="28">
+      <textarea id="request" rows="1" placeholder="Ask anything…" aria-label="Task" required>${esc(d.text)}</textarea></div>
+      <div class="spot-actions">
+      <label>${glyph('terminal')}<select id="launchAgent" aria-label="Agent">${agents.map((a, i) => option(i, a, d.agent)).join('')}</select>${glyph('chevronDown')}</label>
+      <label>${glyph('folder')}<select id="launchProject" aria-label="Project">${projectOptions(d.project)}</select>${glyph('chevronDown')}</label>
+      <span class="grow"></span>
+      ${icon('attach', 'plus', 'Attach files')}
+      ${button('capture', '<svg viewBox="0 0 24 24"><path d="M3 9V4h5m8 0h5v5m0 6v5h-5m-8 0H3v-5"/><circle cx="12" cy="12" r="4"/></svg>', 'icon', 'Capture screenshot')}
+      <button class="background-action" type="submit" value="background" title="Run in background (⌘ ⇧ Return)" aria-label="Run in background" ${disabled}>${glyph('bolt')}</button>
+      <button class="launch-submit" type="submit" value="interactive" title="Start (Return)" aria-label="Start" ${disabled}>${glyph('up')}</button>
+      </div></form>`;
+    resizeComposer();
+    $('#request').focus();
+  }
   async function boot() {
     try {
-      if (quick) document.documentElement.classList.add('quick');
+      if (quick) {
+        document.documentElement.classList.add('quick');
+        document.addEventListener('input', resizeComposer);
+      }
       await sync();
       draw();
       for (const event of ['dragover', 'drop', 'paste'])
@@ -368,7 +406,7 @@ const studioApi = (() => {
           e.preventDefault();
           if (event !== 'dragover') for (const file of transfer.files) attach(file);
         });
-      setInterval(poll, 2500);
+      if (!quick) setInterval(poll, 2500);
       for (const [event, command] of [
         ['new-task', 'new'],
         ['new-project', 'newProject'],
@@ -383,7 +421,11 @@ const studioApi = (() => {
       addEventListener('focus', () => {
         if (!busy && !dialog.open)
           sync()
-            .then(() => paint())
+            .then(() => {
+              const missing = !quick && active() && !$('#draft') && !active().chat.length;
+              paint();
+              if (missing) load(active());
+            })
             .catch(report);
       });
       document.addEventListener('change', (e) => {
@@ -409,6 +451,8 @@ const studioApi = (() => {
     }
   }
   return {
+    quick,
+    compose,
     boot,
     read,
     search,

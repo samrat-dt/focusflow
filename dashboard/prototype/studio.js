@@ -28,7 +28,12 @@ const links = [
   ['tasks', 'Tasks'],
   ['folder', 'Projects'],
 ];
-const key = connected ? 'focusflow.studio.v1' : 'focusflow.design-preview.v1';
+const key =
+  connected && studioApi.quick
+    ? 'focusflow.quick.v1'
+    : connected
+      ? 'focusflow.studio.v1'
+      : 'focusflow.design-preview.v1';
 function seed() {
   const projects = ['Forma', 'Fieldwork', 'Personal'];
   const rows = [
@@ -643,6 +648,7 @@ let last = '',
   previousPage = 'workspace';
 const scrolls = new Map();
 function draw(end = false) {
+  if (connected && studioApi.quick) return studioApi.compose();
   const t = active(),
     r = route(),
     changed = last !== r;
@@ -1089,6 +1095,13 @@ document.addEventListener('keydown', (e) => {
     if (k === 'enter' && e.target.id === 'search') {
       e.preventDefault();
       choices[0]?.click();
+    }
+    return;
+  }
+  if (connected && studioApi.quick) {
+    if (k === 'enter' && e.target.id === 'request' && (!e.shiftKey || mod)) {
+      e.preventDefault();
+      if (!e.repeat) launch(mod && e.shiftKey);
     }
     return;
   }
