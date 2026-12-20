@@ -840,8 +840,10 @@ func TestTerminalHandoffDoesNotReopenOrDuplicate(t *testing.T) {
 	})
 	defer restore()
 	args := []string{"handoff", "--terminal", "--harness", "codex", "--native-id", "saved-test-id", "--native-dir", t.TempDir()}
-	if cmdDo(args) != 0 || cmdDo(args) != 0 {
-		t.Fatal("terminal handoff failed")
+	for range 2 {
+		if cmdDo(args) != 0 {
+			t.Fatal("terminal handoff failed")
+		}
 	}
 	if len(scripts) != 2 || !strings.Contains(scripts[0], "codex resume") || !strings.Contains(scripts[0], "saved-test-id") || !strings.Contains(scripts[1], "TAB-123") || strings.Contains(scripts[1], "codex resume") {
 		t.Fatal(scripts)
