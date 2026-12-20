@@ -56,6 +56,7 @@ function preview(bundle, additions = {}) {
   if (bundle) run(bundle);
   else {
     run(read('icons.js'));
+    run(read('sections.js'));
     run(read('studio.js'));
   }
   const visit = (r) => {
@@ -81,6 +82,7 @@ test('connected workspace renders real tasks, merges history and dispatches one 
     tasks: { tasks },
     projects: { projects: [{ slug: 'demo', name: 'Demo' }] },
     studio: { jobs: [] },
+    'needs-you': { items: [] },
     'tasks/old': { brief: 'Original' },
     'history?slug=old': { turns: [{ role: 'user', text: 'First', agent: 'codex', at: '2025-01-01' }] },
     'studio?slug=old': { turns: [{ role: 'assistant', text: 'Answer', agent: 'grok', at: Date.now() }] },
@@ -94,6 +96,8 @@ test('connected workspace renders real tasks, merges history and dispatches one 
  return {ok:true,json:async()=>responses[key]};
  };\n` +
     read('icons.js') +
+    '\n' +
+    read('sections.js') +
     '\n' +
     read('live.js') +
     '\n' +
@@ -136,8 +140,8 @@ test('floating composer stays compact, accepts Return and hands the new task to 
  if(key.startsWith('agents'))return {ok:true,json:async()=>({agents:[{agent:'codex',state:'ready'}]})};
  if(options.body)calls.push(JSON.parse(options.body));
  if(key==='capture') tasks.push({slug:'new',name:'Build',status:'backlog'});
- return {ok:true,json:async()=>({tasks,projects:[],jobs:[],slug:'new'})}
- };\n` + [read('icons.js'), read('live.js'), read('settings.js'), read('studio.js')].join('\n');
+ return {ok:true,json:async()=>({tasks,projects:[],jobs:[],items:[],slug:'new'})}
+ };\n` + [read('icons.js'), read('sections.js'), read('live.js'), read('settings.js'), read('studio.js')].join('\n');
   const { nodes, events, run } = preview(bundle, { messages, calls });
   await new Promise((resolve) => setImmediate(resolve));
   assert.match(nodes['#shell'].innerHTML, /Ask anything/);
@@ -159,7 +163,7 @@ test('one interface handles all preferences and preserves a draft during sign-in
   const bundle =
     `globalThis.fetch=async (url,opts)=>{
  const key=url.slice(5);calls.push(key);
- return {ok:true,json:async()=>({tasks:[],projects:[],jobs:[],settings:{terminal_app:'iTerm2'},agents:[{agent:'codex',state:'signed out'}],memories:[],status:'scheduler: not installed'})};
+ return {ok:true,json:async()=>({tasks:[],projects:[],jobs:[],items:[],settings:{terminal_app:'iTerm2'},agents:[{agent:'codex',state:'signed out'}],memories:[],status:'scheduler: not installed'})};
  };\n` + ['icons.js', 'live.js', 'settings.js', 'studio.js'].map(read).join('\n');
   const { nodes, run } = preview(bundle, { calls });
   const flush = () => new Promise((r) => setImmediate(r));

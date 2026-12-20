@@ -79,7 +79,7 @@ try {
 } catch {}
 function nav() {
   const r = route(),
-    n = data.tasks.filter((t) => t.unread).length;
+    n = inboxCount();
   const item = (id, label, k, count = '') =>
     button(
       'go:' + id,
@@ -197,6 +197,36 @@ function section(label, list, extra = '') {
         list.map((t) => row(t)).join('') +
         '</div></section>';
 }
+const inboxSection = (label, list, none) =>
+  '<section class="block"><div class="spread"><h2>' +
+  label +
+  '<span class="num">' +
+  String(list.length).padStart(2, '0') +
+  '</span></h2></div>' +
+  (list.length
+    ? '<div class="rows">' +
+      list
+        .map(({ task, text, more }) =>
+          button(
+            'go:task/' + task.id,
+            '<span class="grow"><strong>' +
+              esc(task.project >= 0 ? project(task) : task.title) +
+              '</strong><br><small class="full">' +
+              esc(text) +
+              (more ? '\n+' + more + ' more in this project' : '') +
+              '</small></span>' +
+              glyph('chevronRight'),
+            'inbox-row',
+          ),
+        )
+        .join('') +
+      '</div>'
+    : empty(none)) +
+  '</section>';
+const inboxCount = () => {
+  const inbox = inboxSections(data);
+  return inbox.attention.length + inbox.review.length;
+};
 const heading = (label, extra = '') =>
   '<div class="head"><h1>' + esc(label) + '</h1>' + extra + '</div>';
 const empty = (text) => '<p class="empty">' + esc(text) + '</p>';
@@ -254,7 +284,7 @@ function refreshFeed() {
   if (recentOpen && route() === 'workspace' && $('#recent-list'))
     $('#recent-list').innerHTML = recentRows();
   const count = $('[data-inbox-count]');
-  if (count) count.textContent = data.tasks.filter((t) => t.unread).length || '';
+  if (count) count.textContent = inboxCount() || '';
 }
 function launch(forceBackground = false, saveLater = false) {
   const d = launchDraft(),
@@ -345,29 +375,19 @@ function page(r) {
         data.tasks.filter((t) => t.archived),
       ) || empty('No archived tasks.'))
     );
-  if (r === 'inbox')
+  if (r === 'inbox') {
+    const inbox = inboxSections(data);
     return (
       heading('Inbox') +
-      (data.tasks.some((t) => t.unread)
-        ? '<div class="rows">' +
-          data.tasks
-            .filter((t) => t.unread)
-            .map((t) =>
-              button(
-                'go:task/' + t.id,
-                '<span class="grow cut"><strong>' +
-                  esc(t.title) +
-                  '</strong><br><small>' +
-                  esc(t.chat.at(-1)?.[1] || t.job?.info) +
-                  '</small></span>' +
-                  glyph('chevronRight'),
-                'inbox-row',
-              ),
-            )
-            .join('') +
-          '</div>'
-        : empty('No unread messages.'))
+      [
+        ['Attention', inbox.attention, 'Nothing needs you.'],
+        ['Review', inbox.review, 'Nothing to review.'],
+        ['Completed', inbox.completed, 'Nothing completed this week.'],
+      ]
+        .map(([label, list, none]) => inboxSection(label, list, none))
+        .join('')
     );
+  }
   if (r === 'folder')
     return (
       heading('Projects') +

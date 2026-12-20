@@ -106,8 +106,21 @@ const studioApi = (() => {
       if (field && start != null) field.setSelectionRange(start, finish);
     }
   }
+  let needStamp = '';
   async function sync() {
-    const [all, p, j] = await Promise.all([api('tasks'), api('projects'), api('studio')]);
+    const [all, p, j, n] = await Promise.all([
+      api('tasks'),
+      api('projects'),
+      api('studio'),
+      api('needs-you'),
+    ]);
+    const asked = await Promise.all(
+      n.items.filter((x) => x.kind === 'question').map((x) => api('tasks/' + x.slug + '/thread')
+        .then((r) => [x.slug, r.messages.findLast((m) => m.direction === 'in')?.body])),
+    );
+    data.needs = n.items;
+    data.messages = Object.fromEntries(asked);
+    needStamp = JSON.stringify(n.items.map((x) => [x.key, x.fp]));
     const saved = data.tasks.length ? data.tasks : data.saved || [];
     const selected = projects[launchDraft().project]?.slug || data.projectSlug;
     projects = p.projects;
@@ -456,8 +469,8 @@ const studioApi = (() => {
     if (busy || polling || dialog.open) return;
     polling = true;
     try {
-      const j = await api('studio');
-      if (stamp !== JSON.stringify(j.jobs)) {
+      const [j, n] = await Promise.all([api('studio'), api('needs-you')]);
+      if (stamp !== JSON.stringify(j.jobs) || needStamp !== JSON.stringify(n.items.map((x) => [x.key, x.fp]))) {
         await sync();
         paint();
         if (active()) await load(active());

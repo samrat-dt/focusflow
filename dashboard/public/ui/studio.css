@@ -806,6 +806,10 @@ dialog .wide {
   text-overflow: ellipsis;
   vertical-align: middle;
 }
+.inbox-row .full {
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
 dialog p + .quiet {
   margin-top: 24px;
 }
