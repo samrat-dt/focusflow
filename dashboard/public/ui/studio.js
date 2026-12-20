@@ -197,32 +197,54 @@ function section(label, list, extra = '') {
         list.map((t) => row(t)).join('') +
         '</div></section>';
 }
-const inboxSection = (label, list, none) =>
-  '<section class="block"><div class="spread"><h2>' +
-  label +
-  '<span class="num">' +
-  String(list.length).padStart(2, '0') +
-  '</span></h2></div>' +
-  (list.length
-    ? '<div class="rows">' +
-      list
-        .map(({ task, text, more }) =>
-          button(
-            'go:task/' + task.id,
-            '<span class="grow"><strong>' +
-              esc(task.project >= 0 ? project(task) : task.title) +
-              '</strong><br><small class="full">' +
-              esc(text) +
-              (more ? '\n+' + more + ' more in this project' : '') +
-              '</small></span>' +
-              glyph('chevronRight'),
-            'inbox-row',
-          ),
-        )
-        .join('') +
-      '</div>'
-    : empty(none)) +
-  '</section>';
+let inboxTab = 'attention';
+function inboxTabs() {
+  const inbox = inboxSections(data);
+  const tabs = [
+    ['attention', 'Attention', 'Nothing needs you.'],
+    ['review', 'Review', 'Nothing to review.'],
+    ['completed', 'Completed', 'Nothing completed this week.'],
+  ];
+  const list = inbox[inboxTab];
+  return (
+    '<div class="tabs" role="tablist">' +
+    tabs
+      .map(
+        ([id, label]) =>
+          '<button type="button" role="tab" data-act="inboxTab:' +
+          id +
+          '" aria-selected="' +
+          (id === inboxTab) +
+          '">' +
+          label +
+          '<span class="num">' +
+          inbox[id].length +
+          '</span></button>',
+      )
+      .join('') +
+    '</div><div role="tabpanel">' +
+    (list.length
+      ? '<div class="rows">' +
+        list
+          .map(({ task, text, more }) =>
+            button(
+              'go:task/' + task.id,
+              '<span class="grow"><strong>' +
+                esc(task.project >= 0 ? project(task) : task.title) +
+                '</strong><br><small class="full">' +
+                esc(text) +
+                (more ? '\n+' + more + ' more in this project' : '') +
+                '</small></span>' +
+                glyph('chevronRight'),
+              'inbox-row',
+            ),
+          )
+          .join('') +
+        '</div>'
+      : empty(tabs.find(([id]) => id === inboxTab)[2])) +
+    '</div>'
+  );
+}
 const inboxCount = () => {
   const inbox = inboxSections(data);
   return inbox.attention.length + inbox.review.length;
@@ -375,19 +397,7 @@ function page(r) {
         data.tasks.filter((t) => t.archived),
       ) || empty('No archived tasks.'))
     );
-  if (r === 'inbox') {
-    const inbox = inboxSections(data);
-    return (
-      heading('Inbox') +
-      [
-        ['Attention', inbox.attention, 'Nothing needs you.'],
-        ['Review', inbox.review, 'Nothing to review.'],
-        ['Completed', inbox.completed, 'Nothing completed this week.'],
-      ]
-        .map(([label, list, none]) => inboxSection(label, list, none))
-        .join('')
-    );
-  }
+  if (r === 'inbox') return heading('Inbox') + inboxTabs();
   if (r === 'folder')
     return (
       heading('Projects') +
@@ -634,6 +644,11 @@ function action(spec) {
     return note('Archived task · Read only');
   if (studioApi.action(a, id, t, spec)) return;
   switch (a) {
+    case 'inboxTab':
+      inboxTab = id;
+      draw();
+      $('[data-act="inboxTab:' + id + '"]')?.focus({ preventScroll: true });
+      return;
     case 'toggleQuickAccess':
       quickAccessOpen = !quickAccessOpen;
       $('#quick-toggle').setAttribute('aria-expanded', String(quickAccessOpen));

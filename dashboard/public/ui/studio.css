@@ -806,6 +806,25 @@ dialog .wide {
   text-overflow: ellipsis;
   vertical-align: middle;
 }
+.tabs {
+  display: flex;
+  gap: 28px;
+  border-bottom: 1px solid var(--line);
+}
+.tabs button {
+  border-radius: 0;
+  padding: 10px 0 12px;
+  margin-bottom: -1px;
+  color: var(--sub);
+  border-bottom: 2px solid transparent;
+}
+.tabs button:hover {
+  background: none;
+}
+.tabs button[aria-selected='true'] {
+  color: var(--ink);
+  border-bottom-color: var(--accent);
+}
 .inbox-row .full {
   white-space: pre-line;
   overflow-wrap: anywhere;
