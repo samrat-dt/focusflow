@@ -545,16 +545,16 @@ var ownerReady = func() error {
 	cmd := exec.CommandContext(ctx, "claude", "auth", "status", "--json")
 	out, err := cmd.Output()
 	if errors.Is(err, exec.ErrNotFound) {
-		return fmt.Errorf("Claude Code is missing. Open Settings → Agents to install it")
+		return fmt.Errorf("cannot find the Claude Code CLI. Open Settings → Agents to install it")
 	}
 	var status struct {
 		LoggedIn *bool `json:"loggedIn"`
 	}
 	if json.Unmarshal(out, &status) == nil && status.LoggedIn != nil && !*status.LoggedIn {
-		return fmt.Errorf("Claude Code is signed out. Open Settings → Agents to reconnect")
+		return fmt.Errorf("the Claude Code CLI is signed out. Open Settings → Agents to reconnect")
 	}
 	if err != nil || status.LoggedIn == nil {
-		return fmt.Errorf("Claude Code authentication could not be verified. Check Settings → Agents")
+		return fmt.Errorf("cannot verify Claude Code authentication. Check Settings → Agents")
 	}
 	return nil
 }
